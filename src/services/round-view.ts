@@ -254,7 +254,7 @@ export function buildLiveStateSnapshot(room: Room, role: Role): LiveStateSnapsho
       currentQuestionNo: session.kdCurrentQuestionNo,
       decisionTimerOwner: kdWindow.isLive() ? (kdWindow.owner ?? 'none') : 'none',
       decisionRemaining: Math.ceil(kdWindow.remainingMs() / DECISION_STEP_MS),
-      flow: room.kdFlow.state(),
+      flow: room.kdFlow.state(privileged),
     },
     vcnv: {
       question: vcnvRaw ? (privileged ? vcnvRaw : sanitizeVcnvQuestion(vcnvRaw)) : null,

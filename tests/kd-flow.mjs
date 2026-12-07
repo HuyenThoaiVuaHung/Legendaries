@@ -137,6 +137,29 @@ await check('spam while the next question is arming takes no turn', () => {
   assert.equal(t.session.kdTurnPlayerIndex, -1);
 });
 
+await check('manual buzz arm mode waits until openBuzzNow, and openBuzzNow opens early in auto mode', () => {
+  const manual = make({ kdBuzzArmMode: 'manual' });
+  manual.flow.beginQuestion();
+  assert.equal(manual.flow.currentPhase, 'reading');
+  assert.equal(manual.flow.state(true).armDeadlineAt, null);
+  manual.time.advance(10_000);
+  assert.equal(manual.flow.currentPhase, 'reading');
+  assert.equal(manual.flow.buzz(0), false);
+  assert.equal(manual.flow.openBuzzNow(), true);
+  assert.equal(manual.flow.currentPhase, 'buzzWindow');
+  assert.equal(manual.flow.buzz(0), true);
+
+  const auto = make({ kdBuzzArmMode: 'auto', kdBuzzArmDelayMs: 3000 });
+  auto.flow.beginQuestion();
+  assert.equal(auto.flow.currentPhase, 'reading');
+  assert.ok(typeof auto.flow.state(true).armDeadlineAt === 'number');
+  assert.equal(auto.flow.state(false).armDeadlineAt, null);
+  auto.time.advance(500);
+  assert.equal(auto.flow.openBuzzNow(), true);
+  assert.equal(auto.flow.currentPhase, 'buzzWindow');
+  assert.equal(auto.flow.state(true).armDeadlineAt, null);
+});
+
 await check('manual expiry changes no score, plays no cue, keeps the buzzer locked', () => {
   const t = make();
   t.open();

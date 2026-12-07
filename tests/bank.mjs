@@ -246,6 +246,49 @@ try {
   assert.equal(replacedRes.status, 200);
   await request(`/api/bank/${imported.id}`, 204, { token: owner.token, method: 'DELETE' });
   console.log('PASS bank .legion export and import (create + replace)');
+
+  // Importing editorData that includes empty o23Questions alongside populated o24Questions.singleplayer must preserve KD singleplayer pools.
+  const kdImport = await request('/api/bank', 201, {
+    token: owner.token,
+    method: 'POST',
+    body: {
+      editorData: {
+        uid: 'kd-single-test',
+        dateModified: Date.now(),
+        uiConfig: { darkMode: true, pallette: 0, miscImageSrcNames: {} },
+        matchData: {
+          matchName: 'KD Single Test',
+          matchVersion: 24,
+          matchPos: 0,
+          players: [{ name: 'A', score: 0, isReady: false }, { name: 'B', score: 0, isReady: false }, { name: 'C', score: 0, isReady: false }, { name: 'D', score: 0, isReady: false }],
+        },
+        questionBank: {
+          kd: {
+            o23Questions: [[], [], []],
+            o24Questions: {
+              singleplayer: [
+                [{ question: 'SP P1 Q1', answer: 'A1', type: 0, value: 10 }],
+                [{ question: 'SP P2 Q1', answer: 'A2', type: 0, value: 10 }],
+                [],
+                [],
+              ],
+              multiplayer: [{ question: 'MP Q1', answer: 'M1', type: 0, value: 10 }],
+            },
+          },
+          vcnv: { cnv: '', cnvMediaSrcNames: [], questions: [] },
+          tt: { questions: [] },
+          vd: { questions: [[], [], [], []] },
+          chp: { questions: [] },
+        },
+      },
+    },
+  });
+  const kdSnap = await request(`/api/bank/${kdImport.id}`, 200, { token: owner.token });
+  assert.equal(kdSnap.questions.filter(q => q.pool === 'kd-single-0').length, 1);
+  assert.equal(kdSnap.questions.filter(q => q.pool === 'kd-single-1').length, 1);
+  assert.equal(kdSnap.questions.filter(q => q.pool === 'kd-multi').length, 1);
+  await request(`/api/bank/${kdImport.id}`, 204, { token: owner.token, method: 'DELETE' });
+  console.log('PASS bank import preserves KD singleplayer when empty o23Questions is present');
 } finally {
   for (const socket of sockets) socket.disconnect();
   for (const token of rooms) await request('/api/rooms/current', 204, { token, method: 'DELETE' });

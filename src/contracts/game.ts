@@ -340,6 +340,9 @@ export type KdPhase = 'idle' | 'reading' | 'buzzWindow' | 'answering' | 'awaitin
 /** What happens when the answer (or buzz) window expires. */
 export type KdTimeUpMode = 'manual' | 'autoWrong';
 
+/** How the multiplayer KD buzzer opens after a question goes out. */
+export type KdBuzzArmMode = 'auto' | 'manual';
+
 export type KdVerdict = 'correct' | 'wrong' | 'noAnswer';
 
 /** Payload of 'correct-mark-kd' / 'wrong-mark-kd' / 'no-answer-kd' (admin to server). */
@@ -377,4 +380,7 @@ export interface KdFlowState {
   /** Most recent grade, undoable until the next grade. */
   lastMark: KdResolved | null;
   timeUpMode: KdTimeUpMode;
+  buzzArmMode: KdBuzzArmMode;
+  /** Epoch ms when the buzzer auto-opens (staff-only; null for public or manual mode). */
+  armDeadlineAt: number | null;
 }

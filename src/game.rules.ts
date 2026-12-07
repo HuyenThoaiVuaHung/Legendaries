@@ -7,9 +7,10 @@
  * geometry) are NOT knobs and stay as plain constants below.
  */
 
-import type { KdTimeUpMode } from './contracts/game';
+import type { KdBuzzArmMode, KdTimeUpMode } from './contracts/game';
 
 const KD_TIME_UP_MODES: readonly KdTimeUpMode[] = ['manual', 'autoWrong'];
+const KD_BUZZ_ARM_MODES: readonly KdBuzzArmMode[] = ['auto', 'manual'];
 
 export interface GameRules {
   playerCount: number;
@@ -23,6 +24,8 @@ export interface GameRules {
   kdDecisionMs: number;
   /** Multiplayer KD: pause between a question going out and the buzzer opening. */
   kdBuzzArmDelayMs: number;
+  /** Multiplayer KD: whether the buzzer opens after kdBuzzArmDelayMs ('auto') or only when admin clicks open ('manual'). */
+  kdBuzzArmMode: KdBuzzArmMode;
   /** Multiplayer KD: how long the buzzer stays open for the first press. */
   kdBuzzWindowMs: number;
   /** Multiplayer KD: what a lapsed answer/buzz window does. Changes apply at the next expiry. */
@@ -81,7 +84,8 @@ export const DEFAULT_GAME_RULES: GameRules = {
   kdCorrectPoints: 10,
   kdWrongPenalty: 5,
   kdDecisionMs: 3000,
-  kdBuzzArmDelayMs: 300,
+  kdBuzzArmDelayMs: 3000,
+  kdBuzzArmMode: 'auto',
   kdBuzzWindowMs: 3000,
   kdTimeUpMode: 'manual',
 
@@ -109,6 +113,7 @@ export function loadGameRules(raw?: Partial<GameRules> & LegacyGameRules): GameR
   const overrides = raw ? migrateLegacyRules(raw) : undefined;
   const rules: GameRules = { ...DEFAULT_GAME_RULES, ...overrides };
   if (!KD_TIME_UP_MODES.includes(rules.kdTimeUpMode)) rules.kdTimeUpMode = DEFAULT_GAME_RULES.kdTimeUpMode;
+  if (!KD_BUZZ_ARM_MODES.includes(rules.kdBuzzArmMode)) rules.kdBuzzArmMode = DEFAULT_GAME_RULES.kdBuzzArmMode;
   rules.clockStartDelayMs = { ...DEFAULT_GAME_RULES.clockStartDelayMs, ...overrides?.clockStartDelayMs };
   rules.obstacleValueByRevealedCount = {
     ...DEFAULT_GAME_RULES.obstacleValueByRevealedCount,
@@ -185,7 +190,7 @@ export const TUNABLE_NUMBER_FIELDS = {
   chpTurnSeconds: { minimum: 1 },
   chpCorrectPoints: { minimum: 0 },
 } as const satisfies Record<
-  Exclude<keyof GameRules, 'playerCount' | 'kdTimeUpMode' | 'clockStartDelayMs' | 'obstacleValueByRevealedCount' | 'ttPointsByPlacement' | 'ttQuestionSeconds'>,
+  Exclude<keyof GameRules, 'playerCount' | 'kdTimeUpMode' | 'kdBuzzArmMode' | 'clockStartDelayMs' | 'obstacleValueByRevealedCount' | 'ttPointsByPlacement' | 'ttQuestionSeconds'>,
   NumericRuleConstraint
 >;
 
@@ -224,6 +229,11 @@ export function applyRuleOverrides(rules: GameRules, rawPatch: Partial<GameRules
   if (typeof patch.kdTimeUpMode === 'string' && KD_TIME_UP_MODES.includes(patch.kdTimeUpMode)) {
     rules.kdTimeUpMode = patch.kdTimeUpMode;
     changed.push('kdTimeUpMode');
+  }
+
+  if (typeof patch.kdBuzzArmMode === 'string' && KD_BUZZ_ARM_MODES.includes(patch.kdBuzzArmMode)) {
+    rules.kdBuzzArmMode = patch.kdBuzzArmMode;
+    changed.push('kdBuzzArmMode');
   }
 
   if (Array.isArray(patch.ttPointsByPlacement)) {

@@ -120,6 +120,11 @@ export function registerKdHandlers(ctx: HandlerContext): void {
     io.emit('enable-answer-button-kd');
   });
 
+  safeOn(ctx, 'open-buzz-kd', () => {
+    if (!isStaff(ctx)) return;
+    if (flow.isMultiplayer()) flow.openBuzzNow();
+  });
+
   safeOn(ctx, 'clear-turn-kd-f', () => {
     if (!isStaff(ctx)) return;
     if (flow.isMultiplayer()) flow.freezeAnswer();

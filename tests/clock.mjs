@@ -136,11 +136,16 @@ test('activeElapsedMs excludes pauses and grows past the deadline', () => {
 test('kdTimeUpMode and buzz tunables validate', () => {
   const rules = loadGameRules();
   assert.equal(rules.kdTimeUpMode, 'manual');
-  assert.equal(rules.kdBuzzArmDelayMs, 300);
+  assert.equal(rules.kdBuzzArmDelayMs, 3000);
+  assert.equal(rules.kdBuzzArmMode, 'auto');
   assert.equal(rules.kdBuzzWindowMs, 3000);
-  assert.deepEqual(applyRuleOverrides(rules, { kdTimeUpMode: 'bogus', kdBuzzWindowMs: 0 }), []);
-  assert.deepEqual(applyRuleOverrides(rules, { kdTimeUpMode: 'autoWrong', kdBuzzArmDelayMs: 0 }).sort(), ['kdBuzzArmDelayMs', 'kdTimeUpMode']);
+  assert.deepEqual(applyRuleOverrides(rules, { kdTimeUpMode: 'bogus', kdBuzzArmMode: 'bogus', kdBuzzWindowMs: 0 }), []);
+  assert.deepEqual(
+    applyRuleOverrides(rules, { kdTimeUpMode: 'autoWrong', kdBuzzArmDelayMs: 0, kdBuzzArmMode: 'manual' }).sort(),
+    ['kdBuzzArmDelayMs', 'kdBuzzArmMode', 'kdTimeUpMode'],
+  );
   assert.equal(rules.kdTimeUpMode, 'autoWrong');
+  assert.equal(rules.kdBuzzArmMode, 'manual');
 });
 
 test('legacy rule keys migrate in loadGameRules', () => {

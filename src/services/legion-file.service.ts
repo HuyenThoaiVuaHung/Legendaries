@@ -608,18 +608,27 @@ function splitKdPools(src: EditorKdQuestionData | undefined): {
   singleplayer: EditorQuestion[][];
   multiplayer: EditorQuestion[];
 } {
-  let singleplayer: EditorQuestion[][] | undefined = src?.o23Questions;
+  const hasPoolQuestions = (pools: EditorQuestion[][] | undefined): pools is EditorQuestion[][] =>
+    Array.isArray(pools) && pools.some((pool) => Array.isArray(pool) && pool.length > 0);
+
+  let o24Single: EditorQuestion[][] | undefined;
   let multiplayer: EditorQuestion[] | undefined;
   for (const [key, pool] of Object.entries(src?.o24Questions ?? {})) {
     if (!Array.isArray(pool)) continue;
+    const lower = key.toLowerCase();
     const isNested = pool.length > 0 && Array.isArray(pool[0]);
-    if (key === 'singleplayer' || (key !== 'multiplayer' && isNested)) {
-      singleplayer ??= pool as EditorQuestion[][];
+    if (lower === 'singleplayer' || (lower !== 'multiplayer' && isNested)) {
+      o24Single ??= pool as EditorQuestion[][];
     } else {
       multiplayer ??= pool as EditorQuestion[];
     }
   }
-  return { singleplayer: singleplayer ?? [], multiplayer: multiplayer ?? [] };
+  const singleplayer = hasPoolQuestions(o24Single)
+    ? o24Single
+    : hasPoolQuestions(src?.o23Questions)
+      ? src!.o23Questions!
+      : (o24Single ?? src?.o23Questions ?? []);
+  return { singleplayer, multiplayer: multiplayer ?? [] };
 }
 
 function editorToKd(q: EditorQuestion, resolveMedia: MediaNameResolver): KdQuestion {

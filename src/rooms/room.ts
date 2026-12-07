@@ -59,7 +59,7 @@ export class Room {
     this.staffChannel = io.to(`${id}:staff`);
     this.publicChannel = io.to(`${id}:public`);
     this.timers = new RoomTimers(this.channel, store, this.session, rules, time);
-    this.kdFlow = new KdFlow(this.channel, store, this.session, this.timers, rules, time);
+    this.kdFlow = new KdFlow(this.channel, store, this.session, this.timers, rules, time, this.staffChannel, this.publicChannel);
     this.timers.restorePaused();
     this.legionFiles = new LegionFileService(store, media, ui);
   }

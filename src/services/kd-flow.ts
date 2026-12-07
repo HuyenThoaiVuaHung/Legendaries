@@ -32,6 +32,7 @@ export class KdFlow {
   private undone: KdResolved | null = null;
   private cancelArm?: () => void;
   private cancelClose?: () => void;
+  private armDeadlineAt: number | null = null;
 
   constructor(
     private readonly channel: RoomChannel,
@@ -40,6 +41,8 @@ export class KdFlow {
     private readonly timers: RoomTimers,
     private readonly rules: GameRules,
     private readonly time: ServerTime,
+    private readonly staffChannel: RoomChannel = channel,
+    private readonly publicChannel: RoomChannel = channel,
   ) {
     timers.kdExpiryHandler = (owner) => this.onDecisionExpired(owner);
   }
@@ -56,27 +59,46 @@ export class KdFlow {
     return this.store.round('kd').get().gamemode === 'M';
   }
 
-  state(): KdFlowState {
+  state(privileged = false): KdFlowState {
     return {
       phase: this.phase,
       questionSeq: this.seq,
       turnPlayerIndex: this.session.kdTurnPlayerIndex,
       lastMark: this.lastMark,
       timeUpMode: this.rules.kdTimeUpMode,
+      buzzArmMode: this.rules.kdBuzzArmMode,
+      armDeadlineAt: privileged ? this.armDeadlineAt : null,
     };
   }
 
-  /** A new question went out: lock, then open the buzz window after the arm delay. */
+  /** A new question went out: lock, then open the buzz window after the arm delay (or wait for manual open). */
   beginQuestion(): void {
     this.cancelPending();
     this.timers.kdDecision.stop();
     this.seq += 1;
     this.lockBuzzer();
     this.clearTurn();
-    this.setPhase('reading');
     const seq = this.seq;
-    if (this.rules.kdBuzzArmDelayMs <= 0) this.openWindow(seq);
-    else this.cancelArm = this.time.schedule(this.time.mono() + this.rules.kdBuzzArmDelayMs, () => this.openWindow(seq));
+    if (this.rules.kdBuzzArmMode === 'manual') {
+      this.setPhase('reading');
+      return;
+    }
+    if (this.rules.kdBuzzArmDelayMs <= 0) {
+      this.setPhase('reading');
+      this.openWindow(seq);
+    } else {
+      this.armDeadlineAt = Date.now() + this.rules.kdBuzzArmDelayMs;
+      this.setPhase('reading');
+      this.cancelArm = this.time.schedule(this.time.mono() + this.rules.kdBuzzArmDelayMs, () => this.openWindow(seq));
+    }
+  }
+
+  /** Admin opens the buzzer early during the reading delay (or triggers open in manual mode). */
+  openBuzzNow(): boolean {
+    if (this.phase !== 'reading') return false;
+    this.cancelPending();
+    this.openWindow(this.seq);
+    return true;
   }
 
   /** Question removed or round restarted: back to idle with the buzzer locked. */
@@ -167,6 +189,7 @@ export class KdFlow {
   private openWindow(seq: number): void {
     if (seq !== this.seq) return;
     this.cancelArm = undefined;
+    this.armDeadlineAt = null;
     this.session.kdBuzzerOpen = true;
     this.channel.emit('enable-answer-button-kd');
     this.timers.kdDecision.start(this.rules.kdBuzzWindowMs, { owner: 'admin' });
@@ -257,6 +280,7 @@ export class KdFlow {
   private cancelPending(): void {
     this.cancelArm?.();
     this.cancelArm = undefined;
+    this.armDeadlineAt = null;
     this.cancelClose?.();
     this.cancelClose = undefined;
   }
@@ -266,7 +290,12 @@ export class KdFlow {
     this.emitPhase();
   }
 
-  private emitPhase(): void {
-    this.channel.emit('kd-phase', this.state());
+  emitPhase(): void {
+    if (this.staffChannel === this.publicChannel) {
+      this.channel.emit('kd-phase', this.state(true));
+      return;
+    }
+    this.staffChannel.emit('kd-phase', this.state(true));
+    this.publicChannel.emit('kd-phase', this.state(false));
   }
 }

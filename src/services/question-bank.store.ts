@@ -476,12 +476,25 @@ export class QuestionBankStore {
     };
     const kd = record(bank['kd']) ? bank['kd'] : {};
     const o24 = record(kd['o24Questions']) ? kd['o24Questions'] : {};
-    const singles = kd['o23Questions'] ?? o24['singleplayer'];
+    const o24Lower: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(o24)) o24Lower[k.toLowerCase()] ??= v;
+    const hasPoolQuestions = (v: unknown): boolean =>
+      Array.isArray(v) && v.some((pool) => Array.isArray(pool) && pool.length > 0);
+    const o23Singles = kd['o23Questions'];
+    const o24Singles = o24Lower['singleplayer'];
+    const singles =
+      matchVersion === 23
+        ? (hasPoolQuestions(o23Singles) ? o23Singles : (o24Singles ?? o23Singles))
+        : (hasPoolQuestions(o24Singles)
+            ? o24Singles
+            : hasPoolQuestions(o23Singles)
+              ? o23Singles
+              : (o24Singles ?? o23Singles));
     if (singles !== undefined) {
       if (!Array.isArray(singles) || singles.length > 4) return fail(400, 'Invalid player pools');
       singles.forEach((pool, i) => add(`kd-single-${i}`, pool));
     }
-    add('kd-multi', o24['multiplayer']);
+    add('kd-multi', o24Lower['multiplayer']);
     for (const kind of ['vcnv','tt','chp']) { const round = bank[kind]; if (record(round)) add(kind, round['questions']); }
     const vd = bank['vd'];
     if (record(vd) && vd['questions'] !== undefined) {

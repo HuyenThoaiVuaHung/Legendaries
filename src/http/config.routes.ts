@@ -68,6 +68,9 @@ export function createConfigRoutes(deps: ApiDeps): Router {
     }
     log(`Rules updated via settings: ${changed.join(', ')}`);
     room.channel.emit(CONFIG_UPDATE_EVENT, publicConfig(room, config));
+    if (changed.includes('kdBuzzArmMode') || changed.includes('kdTimeUpMode')) {
+      room.kdFlow.emitPhase();
+    }
     res.json(publicConfig(room, config));
   });
 
