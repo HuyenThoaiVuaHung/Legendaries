@@ -210,10 +210,21 @@ export function createMatchRoutes(deps: ApiDeps): Router {
       badRequest(res, `Invalid activePlayerIndex: ${String(activePlayerIndex)}`);
       return;
     }
+    const prev = room.store.round('kd').get();
+    const changed =
+      (gamemode !== undefined && gamemode !== prev.gamemode) ||
+      (activePlayerIndex !== undefined && activePlayerIndex !== prev.activePlayerIndex);
     const data = room.store.round('kd').update((kd) => {
       if (gamemode !== undefined) kd.gamemode = gamemode;
       if (activePlayerIndex !== undefined) kd.activePlayerIndex = activePlayerIndex;
     });
+    if (changed) {
+      room.session.kdCurrentQuestionNo = 0;
+      room.session.kdCurrentQuestion = null;
+      room.session.kdTurnPlayerIndex = -1;
+      if (data.gamemode === 'M') room.kdFlow.reset();
+      room.channel.emit('update-number-question-kd', room.session.kdMaxQuestionCount, 0);
+    }
     emitRoundUpdate(room, 'kd', data);
     if (gamemode !== undefined) room.channel.emit(KD_GAMEMODE_EVENT, gamemode);
     res.json(data);

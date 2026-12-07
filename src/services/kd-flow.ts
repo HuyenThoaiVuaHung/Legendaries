@@ -242,7 +242,10 @@ export class KdFlow {
     this.timers.kdDecision.stop();
     this.lockBuzzer();
     const scoreDelta = this.applyScore(verdict, playerIndex);
-    session.kdCurrentQuestionNo += 1;
+    session.kdCurrentQuestionNo =
+      session.kdMaxQuestionCount > 0
+        ? Math.min(session.kdCurrentQuestionNo + 1, session.kdMaxQuestionCount)
+        : session.kdCurrentQuestionNo + 1;
     this.channel.emit('update-number-question-kd', session.kdMaxQuestionCount, session.kdCurrentQuestionNo);
     this.channel.emit('update-match-data', this.store.getMatch());
     this.lastMark = { questionSeq: this.seq, playerIndex, verdict, auto, scoreDelta };

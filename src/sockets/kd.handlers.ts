@@ -141,7 +141,10 @@ export function registerKdHandlers(ctx: HandlerContext): void {
     }
     session.kdBuzzerOpen = true;
     io.emit('enable-answer-button-kd');
-    session.kdCurrentQuestionNo += 1;
+    session.kdCurrentQuestionNo =
+      session.kdMaxQuestionCount > 0
+        ? Math.min(session.kdCurrentQuestionNo + 1, session.kdMaxQuestionCount)
+        : session.kdCurrentQuestionNo + 1;
     log(`Current question no: ${session.kdCurrentQuestionNo}`);
     emitQuestionNumbers();
 
@@ -183,7 +186,10 @@ export function registerKdHandlers(ctx: HandlerContext): void {
       else penalizePlayer(holder);
     }
 
-    session.kdCurrentQuestionNo += 1;
+    session.kdCurrentQuestionNo =
+      session.kdMaxQuestionCount > 0
+        ? Math.min(session.kdCurrentQuestionNo + 1, session.kdMaxQuestionCount)
+        : session.kdCurrentQuestionNo + 1;
     log(`Current question no: ${session.kdCurrentQuestionNo}`);
     emitQuestionNumbers();
     io.emit('update-match-data', store.getMatch());
