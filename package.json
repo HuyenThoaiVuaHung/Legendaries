@@ -1,6 +1,6 @@
 {
   "name": "legendary",
-  "version": "2.1.1",
+  "version": "2.2.0",
   "description": "Game server for Legion — Đường lên đỉnh Olympia style quiz show",
   "main": "dist/index.js",
   "scripts": {
