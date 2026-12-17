@@ -134,7 +134,6 @@ try {
     LEGENDARY_ROOMSDIR: roomsDir,
   };
   delete env.LEGENDARY_MULTIROOM;
-  delete env.LEGENDARY_SERVERADMINS;
   delete env.LEGENDARY_SIGNUPRATELIMIT;
 
   if (!existsSync(join(repo, 'Legion', 'index.html'))) results.set('e2e-legion', 'SKIP (Legion build missing)');

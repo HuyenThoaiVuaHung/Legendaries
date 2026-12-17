@@ -143,7 +143,6 @@ export function createRoomRoutes(deps: ApiDeps, accounts: AccountStore, bank: Qu
       try {
         if (typeof bankItemId !== 'string') throw new BankError(400, 'Invalid question set');
         bank.access(bankItemId, accountId, true);
-        bank.assertIdle(bankItemId);
         const maxMediaBytes = room.quotaRemaining(config.roomMediaQuotaBytes);
         const files = bank.files(bankItemId, accountId, maxMediaBytes);
         const editorData = bank.editorData(bankItemId, accountId);
@@ -428,7 +427,6 @@ export function createRoomRoutes(deps: ApiDeps, accounts: AccountStore, bank: Qu
     }
     try {
       bank.access(targetId, accountId, true);
-      bank.assertIdle(targetId);
       const maxMediaBytes = room.quotaRemaining(config.roomMediaQuotaBytes);
       const files = bank.files(targetId, accountId, maxMediaBytes);
       const editorData = bank.editorData(targetId, accountId);

@@ -39,12 +39,6 @@ async function main(): Promise<void> {
 
   if (config.multiRoom) {
     log('Hosted mode: rooms + host accounts on, default room off.');
-    if (config.serverAdmins.length > 0) {
-      log(
-        'serverAdmins (username allowlist) is deprecated and ignored; configure serverAdminIds or bootstrapAdmin.',
-        LogLevel.Warn,
-      );
-    }
     if (config.bootstrapAdmin) {
       const operator = await accounts.ensureOperator(
         config.bootstrapAdmin.username,

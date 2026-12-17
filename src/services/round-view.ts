@@ -17,7 +17,6 @@ import {
 } from '../contracts/game';
 import type { Room } from '../rooms/room';
 
-const MS_PER_SECOND = 1000;
 /** Decision-window remainders are reported in tenths of a second. */
 const DECISION_STEP_MS = 100;
 
@@ -207,8 +206,6 @@ export function buildLiveStateSnapshot(room: Room, role: Role): LiveStateSnapsho
   const { session, store, timers } = room;
   const kdWindow = timers.kdDecision;
   const vdWindow = timers.vdSteal;
-  const main = timers.main;
-  const mainShown = main.isRunning() || main.isPaused() || main.status === 'pending';
 
   let activeTimedSfx = session.activeTimedSfx;
   if (
@@ -232,12 +229,6 @@ export function buildLiveStateSnapshot(room: Room, role: Role): LiveStateSnapsho
 
   return {
     serverTime: now,
-    clock: {
-      running: main.isRunning(),
-      remaining: Math.ceil(main.remainingMs() / MS_PER_SECOND),
-      maxSeconds: mainShown ? main.durationMs / MS_PER_SECOND : 0,
-      paused: main.isPaused(),
-    },
     timers: timers.snapshot(),
     activeLoopSfx: session.activeLoopSfx ? { ...session.activeLoopSfx } : null,
     activeTimedSfx: activeTimedSfx ? { ...activeTimedSfx } : null,

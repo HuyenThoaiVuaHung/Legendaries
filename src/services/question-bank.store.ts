@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomBytes, randomUUID, timingSafeEqual } from 'crypto';
 import { mkdirSync } from 'fs';
 import { join } from 'path';
-import { BankAccess, BankQuestion, EditingLease, MATCH_VERSIONS, MatchVersion, QUESTION_POOLS, QuestionFields, QuestionSet, QuestionSetItem, SetSettings } from '../contracts/bank';
+import { BankAccess, BankMiscImages, BankQuestion, MATCH_VERSIONS, MatchVersion, QUESTION_POOLS, QuestionFields, QuestionSet, QuestionSetItem, SetSettings } from '../contracts/bank';
 import { EditorData } from './legion-file.service';
 import { bankMediaExtension, BankMediaMode, BankMediaStorage, FileBankMediaStorage, readStoredMedia, SqliteBankMediaStorage, StoredMedia } from './bank-media-storage';
 import { safeMimeForFileName } from './media-validation';
@@ -14,22 +14,49 @@ const fail = (status: number, message: string): never => { throw new BankError(s
 const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 const text = (v: unknown, max = 50000): string => typeof v === 'string' && v.length <= max ? v : fail(400, 'Invalid text');
 const finite = (v: unknown): number => typeof v === 'number' && Number.isFinite(v) ? v : fail(400, 'Invalid number');
-const ID = /^[0-9a-f-]{36}$/i;
-const TTL = 45000;
-const emptyQuestion = (): QuestionFields => ({ question: '', answer: '', type: 0, value: 10, mediaSrcName: '', secondaryMediaSrcName: '' });
+const VALID_POOL_IDS = new Set(QUESTION_POOLS.map((p) => p.id));
+
+export interface MaterializedQuestion {
+  id: string;
+  pool: string;
+  position: number;
+  fields: QuestionFields;
+}
 
 export function questionFields(v: unknown): QuestionFields {
   if (!record(v)) return fail(400, 'Invalid question');
   const type = finite(v['type']);
   if (!Number.isInteger(type) || type < 0 || type > 3) return fail(400, 'Invalid question type');
-  return { question: text(v['question']), answer: text(v['answer']), type, value: finite(v['value']),
+  return {
+    question: text(v['question']),
+    answer: text(v['answer']),
+    type,
+    value: finite(v['value']),
     mediaSrcName: v['mediaSrcName'] === undefined ? '' : text(v['mediaSrcName'], 255),
-    secondaryMediaSrcName: v['secondaryMediaSrcName'] === undefined ? '' : text(v['secondaryMediaSrcName'], 255) };
+    secondaryMediaSrcName: v['secondaryMediaSrcName'] === undefined ? '' : text(v['secondaryMediaSrcName'], 255),
+  };
 }
+
 const DEFAULT_SET_NAME = 'Bộ câu hỏi mới';
 const DEFAULT_MATCH_VERSION: MatchVersion = 26;
 const isMatchVersion = (v: unknown): v is MatchVersion =>
   typeof v === 'number' && (MATCH_VERSIONS as readonly number[]).includes(v);
+
+const BRAND_SLOTS = ['logo', 'logo-long', 'background', 'placeholder'] as const;
+
+function miscImageNames(misc: BankMiscImages): string[] {
+  const names: string[] = [];
+  for (const key of BRAND_SLOTS) {
+    const value = misc[key];
+    if (typeof value === 'string' && value) names.push(value);
+  }
+  if (Array.isArray(misc.players)) {
+    for (const value of misc.players) {
+      if (typeof value === 'string' && value) names.push(value);
+    }
+  }
+  return names;
+}
 
 export function setSettings(v: unknown): SetSettings {
   if (!record(v) || !Array.isArray(v['players']) || !Array.isArray(v['obstacleImages']) || !record(v['uiConfig'])) return fail(400, 'Invalid set settings');
@@ -38,15 +65,32 @@ export function setSettings(v: unknown): SetSettings {
   const ui = v['uiConfig'];
   const names = ui['miscImageSrcNames'];
   if (!record(names) || typeof ui['darkMode'] !== 'boolean') return fail(400, 'Invalid appearance');
-  const miscImageSrcNames: Record<string, string> = {};
+  const miscImageSrcNames: BankMiscImages = {};
   for (const [key, value] of Object.entries(names)) {
-    if (!['logo', 'logo-long', 'background', 'placeholder'].includes(key)) return fail(400, 'Invalid brand slot');
-    miscImageSrcNames[key] = text(value, 255);
+    if (key === 'players') {
+      if (value === undefined) continue;
+      if (!Array.isArray(value) || value.length > 4) return fail(400, 'Invalid player images');
+      const playerImages = value.map((p) => text(p, 255));
+      if (playerImages.some((p) => p !== '')) miscImageSrcNames.players = playerImages;
+      continue;
+    }
+    if (key === 'logo' || key === 'logo-long' || key === 'background' || key === 'placeholder') {
+      if (value === undefined) continue;
+      miscImageSrcNames[key] = text(value, 255);
+      continue;
+    }
+    return fail(400, 'Invalid brand slot');
   }
-  return { matchName: text(v['matchName'], 80), matchVersion: v['matchVersion'], players: v['players'].map((p) => text(p, 100)),
-    obstacle: text(v['obstacle']), obstacleImages: v['obstacleImages'].map((p) => text(p, 255)),
-    uiConfig: { darkMode: ui['darkMode'], pallette: finite(ui['pallette']), miscImageSrcNames } };
+  return {
+    matchName: text(v['matchName'], 80),
+    matchVersion: v['matchVersion'],
+    players: v['players'].map((p) => text(p, 100)),
+    obstacle: text(v['obstacle']),
+    obstacleImages: v['obstacleImages'].map((p) => text(p, 255)),
+    uiConfig: { darkMode: ui['darkMode'], pallette: finite(ui['pallette']), miscImageSrcNames },
+  };
 }
+
 const defaults = (name: string): SetSettings => ({
   matchName: name,
   matchVersion: DEFAULT_MATCH_VERSION,
@@ -55,21 +99,25 @@ const defaults = (name: string): SetSettings => ({
   obstacleImages: ['', '', '', '', ''],
   uiConfig: { darkMode: true, pallette: 10, miscImageSrcNames: {} },
 });
+
 const defaultQuestions = (): { pool: string; fields: QuestionFields }[] => [
   ...Array.from({ length: 5 }, () => ({ pool: 'vcnv', fields: { question: '', answer: '', type: 0, value: 10, mediaSrcName: '', secondaryMediaSrcName: '' } })),
   ...Array.from({ length: 4 }, () => ({ pool: 'tt', fields: { question: '', answer: '', type: 1, value: 40, mediaSrcName: '', secondaryMediaSrcName: '' } })),
 ];
 
-/** Owns set metadata and dispatches media reads to the storage recorded on each file. */
+/** Owns set metadata, Yjs CRDT snapshots, and dispatches media reads to the storage recorded on each file. */
 export class QuestionBankStore {
   readonly db: DatabaseSync;
   private readonly mediaStores: Record<BankMediaMode, BankMediaStorage>;
   onChange: (id: string) => void = () => undefined;
+  beforeRead: (id: string) => void = () => undefined;
+  onDocReset: (id: string) => void = () => undefined;
+
   constructor(root: string, readonly maxItems: number, readonly maxBytes: number, private readonly mediaMode: BankMediaMode = 'file', private readonly clock = Date.now) {
     mkdirSync(root, { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(join(root, 'question-bank.sqlite'));
     this.db.exec(`PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
-      CREATE TABLE IF NOT EXISTS sets(id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, name TEXT NOT NULL, settings TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS sets(id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, name TEXT NOT NULL, settings TEXT NOT NULL, yjs_state BLOB, revision INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS questions(id TEXT PRIMARY KEY, set_id TEXT NOT NULL REFERENCES sets(id) ON DELETE CASCADE, pool TEXT NOT NULL, position INTEGER NOT NULL, fields TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS questions_set ON questions(set_id,pool,position);
       CREATE TABLE IF NOT EXISTS members(set_id TEXT NOT NULL REFERENCES sets(id) ON DELETE CASCADE, account_id TEXT NOT NULL, username TEXT NOT NULL, access TEXT NOT NULL CHECK(access IN ('editor','viewer')), PRIMARY KEY(set_id,account_id));
@@ -77,25 +125,31 @@ export class QuestionBankStore {
       CREATE TABLE IF NOT EXISTS sharing_links(set_id TEXT PRIMARY KEY REFERENCES sets(id) ON DELETE CASCADE, token TEXT NOT NULL, access TEXT NOT NULL CHECK(access IN ('editor','viewer')));
       CREATE TABLE IF NOT EXISTS sharing_grants(set_id TEXT NOT NULL REFERENCES sharing_links(set_id) ON DELETE CASCADE, account_id TEXT NOT NULL, PRIMARY KEY(set_id,account_id));
       CREATE INDEX IF NOT EXISTS sharing_grants_account ON sharing_grants(account_id);
-      CREATE TABLE IF NOT EXISTS media(id TEXT PRIMARY KEY, set_id TEXT NOT NULL REFERENCES sets(id) ON DELETE CASCADE, kind TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, data BLOB NOT NULL, UNIQUE(set_id,kind,name));
-      CREATE TABLE IF NOT EXISTS reservations(set_id TEXT NOT NULL REFERENCES sets(id) ON DELETE CASCADE, section_id TEXT NOT NULL, account_id TEXT NOT NULL, username TEXT NOT NULL, session_id TEXT NOT NULL, tab_id TEXT NOT NULL, token TEXT NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY(set_id,section_id));`);
+      CREATE TABLE IF NOT EXISTS media(id TEXT PRIMARY KEY, set_id TEXT NOT NULL REFERENCES sets(id) ON DELETE CASCADE, kind TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, data BLOB NOT NULL, UNIQUE(set_id,kind,name));`);
     this.transaction(() => {
-      const columns = new Set(this.db.prepare('PRAGMA table_info(media)').all().map(column => column['name']));
-      if (!columns.has('storage')) this.db.exec("ALTER TABLE media ADD COLUMN storage TEXT NOT NULL DEFAULT 'sqlite' CHECK(storage IN ('file','sqlite'))");
-      if (!columns.has('size_bytes')) {
+      const mediaColumns = new Set(this.db.prepare('PRAGMA table_info(media)').all().map(column => column['name']));
+      if (!mediaColumns.has('storage')) this.db.exec("ALTER TABLE media ADD COLUMN storage TEXT NOT NULL DEFAULT 'sqlite' CHECK(storage IN ('file','sqlite'))");
+      if (!mediaColumns.has('size_bytes')) {
         this.db.exec('ALTER TABLE media ADD COLUMN size_bytes INTEGER NOT NULL DEFAULT 0; UPDATE media SET size_bytes=length(data)');
       }
-      this.db.exec('PRAGMA user_version=3');
+      if (!mediaColumns.has('created_at')) {
+        this.db.exec('ALTER TABLE media ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0');
+      }
+      const setColumns = new Set(this.db.prepare('PRAGMA table_info(sets)').all().map(column => column['name']));
+      if (!setColumns.has('yjs_state')) this.db.exec('ALTER TABLE sets ADD COLUMN yjs_state BLOB');
+      this.db.exec('PRAGMA user_version=5');
     });
     this.mediaStores = { file: new FileBankMediaStorage(join(root, 'media')), sqlite: new SqliteBankMediaStorage(this.db) };
-    this.db.exec('DELETE FROM reservations');
   }
+
   close(): void { this.db.close(); }
+
   private transaction<T>(work: () => T): T {
     this.db.exec('BEGIN IMMEDIATE');
     try { const value = work(); this.db.exec('COMMIT'); return value; }
     catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
+
   private mediaTransaction(work: (media: { id: string; bytes: Buffer }[]) => void): void {
     const stored: string[] = [];
     try {
@@ -112,6 +166,13 @@ export class QuestionBankStore {
       throw error;
     }
   }
+
+  private ownerOf(id: string): string {
+    const row = this.db.prepare('SELECT owner_id FROM sets WHERE id=?').get(id);
+    if (!row) return fail(404, 'Question set not found');
+    return String(row['owner_id']);
+  }
+
   access(id: string, accountId: string, editing = false): BankAccess {
     const row = this.db.prepare('SELECT owner_id FROM sets WHERE id=?').get(id);
     if (!row) return fail(404, 'Question set not found');
@@ -122,6 +183,7 @@ export class QuestionBankStore {
     if (editing && member['access'] === 'viewer') return fail(403, 'View-only access');
     return member['access'];
   }
+
   link(id: string, accountId: string) {
     const role = this.access(id, accountId);
     const row = this.db.prepare('SELECT token,access FROM sharing_links WHERE set_id=?').get(id);
@@ -129,21 +191,18 @@ export class QuestionBankStore {
     const access = row['access'] === 'editor' ? 'editor' as const : 'viewer' as const;
     return { mode: 'link' as const, access, ...(role === 'owner' ? { token: String(row['token']) } : {}) };
   }
+
   setLink(id: string, accountId: string, mode: unknown, access: unknown): void {
     if (this.access(id, accountId) !== 'owner') return fail(403, 'Only the owner can manage sharing');
     if (mode !== 'restricted' && (mode !== 'link' || (access !== 'viewer' && access !== 'editor'))) return fail(400, 'Invalid link access');
     this.transaction(() => {
-      if (mode === 'restricted' || access === 'viewer') {
-        this.db.prepare(`DELETE FROM reservations WHERE set_id=? AND account_id IN
-          (SELECT account_id FROM sharing_grants WHERE set_id=? EXCEPT SELECT account_id FROM members WHERE set_id=? AND access='editor')`)
-          .run(id, id, id);
-      }
       if (mode === 'restricted') this.db.prepare('DELETE FROM sharing_links WHERE set_id=?').run(id);
       else this.db.prepare('INSERT INTO sharing_links VALUES(?,?,?) ON CONFLICT(set_id) DO UPDATE SET access=excluded.access')
         .run(id, randomBytes(32).toString('base64url'), String(access));
     });
     this.onChange(id);
   }
+
   openLink(id: string, accountId: string, raw: unknown): void {
     if (typeof raw !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(raw)) return fail(404, 'Invite link not found');
     const row = this.db.prepare('SELECT token FROM sharing_links WHERE set_id=?').get(id);
@@ -153,13 +212,16 @@ export class QuestionBankStore {
       this.db.prepare('INSERT OR IGNORE INTO sharing_grants VALUES(?,?)').run(id, accountId);
     }
   }
+
   usage(accountId: string): number {
     return Number(this.db.prepare(`SELECT COALESCE(SUM(length(s.settings)+length(s.name)),0)+
       (SELECT COALESCE(SUM(length(q.fields)),0) FROM questions q JOIN sets s ON s.id=q.set_id WHERE s.owner_id=?)+
       (SELECT COALESCE(SUM(m.size_bytes),0) FROM media m JOIN sets s ON s.id=m.set_id WHERE s.owner_id=?) bytes
       FROM sets s WHERE s.owner_id=?`).get(accountId, accountId, accountId)?.['bytes'] ?? 0);
   }
+
   private quota(ownerId: string): void { if (this.usage(ownerId) > this.maxBytes) fail(413, 'Question bank storage is full'); }
+
   list(accountId: string): QuestionSetItem[] {
     return this.db.prepare(`SELECT s.id FROM sets s WHERE s.owner_id=?
       OR EXISTS (SELECT 1 FROM members m WHERE m.set_id=s.id AND m.account_id=?)
@@ -167,22 +229,24 @@ export class QuestionBankStore {
       ORDER BY s.updated_at DESC`).all(accountId, accountId, accountId)
       .map((r) => this.item(String(r['id']), accountId));
   }
+
   item(id: string, accountId: string): QuestionSetItem {
+    this.beforeRead(id);
     const access = this.access(id, accountId);
     const row = this.db.prepare(`SELECT s.*, length(s.settings)+(SELECT COALESCE(SUM(length(fields)),0) FROM questions WHERE set_id=s.id)+(SELECT COALESCE(SUM(size_bytes),0) FROM media WHERE set_id=s.id) bytes FROM sets s WHERE id=?`).get(id)!;
     const settings: SetSettings = JSON.parse(String(row['settings']));
-    return { id, name: String(row['name']), matchName: settings.matchName, ownerId: String(row['owner_id']), access,
-      sizeBytes: Number(row['bytes']), createdAt: Number(row['created_at']), updatedAt: Number(row['updated_at']) };
+    return {
+      id, name: String(row['name']), matchName: settings.matchName, ownerId: String(row['owner_id']), access,
+      sizeBytes: Number(row['bytes']), createdAt: Number(row['created_at']), updatedAt: Number(row['updated_at']),
+    };
   }
+
   create(accountId: string, rawName: unknown, settings?: SetSettings, questions?: { pool: string; fields: QuestionFields }[], files: { folder: string; name: string; data: Buffer }[] = [], replaceId?: string): QuestionSetItem {
     const name = rawName === undefined ? DEFAULT_SET_NAME : text(rawName, 80).trim();
     if (!name) return fail(400, 'Enter a name');
     const initialQuestions = questions ?? defaultQuestions();
     const id = replaceId ?? randomUUID();
-    if (replaceId) {
-      if (this.access(id, accountId) !== 'owner') return fail(403, 'Only the owner can replace this set');
-      this.assertIdle(id);
-    }
+    if (replaceId && this.access(id, accountId) !== 'owner') return fail(403, 'Only the owner can replace this set');
     const oldFiles = replaceId ? this.mediaIds(id) : [];
     this.mediaTransaction((written) => {
       const count = Number(this.db.prepare('SELECT COUNT(*) n FROM sets WHERE owner_id=?').get(accountId)?.['n']);
@@ -190,8 +254,10 @@ export class QuestionBankStore {
       if (replaceId) {
         this.db.prepare('DELETE FROM questions WHERE set_id=?').run(id);
         this.db.prepare('DELETE FROM media WHERE set_id=?').run(id);
-        this.db.prepare('UPDATE sets SET settings=?,revision=revision+1,updated_at=? WHERE id=?').run(JSON.stringify(settings ?? defaults(name)), this.clock(), id);
-      } else this.db.prepare('INSERT INTO sets(id,owner_id,name,settings,created_at,updated_at) VALUES(?,?,?,?,?,?)').run(id, accountId, name, JSON.stringify(settings ?? defaults(name)), this.clock(), this.clock());
+        this.db.prepare('UPDATE sets SET settings=?,yjs_state=NULL,revision=revision+1,updated_at=? WHERE id=?').run(JSON.stringify(settings ?? defaults(name)), this.clock(), id);
+      } else {
+        this.db.prepare('INSERT INTO sets(id,owner_id,name,settings,created_at,updated_at) VALUES(?,?,?,?,?,?)').run(id, accountId, name, JSON.stringify(settings ?? defaults(name)), this.clock(), this.clock());
+      }
       const positions = new Map<string, number>();
       for (const q of initialQuestions) {
         const position = positions.get(q.pool) ?? 0;
@@ -206,22 +272,27 @@ export class QuestionBankStore {
       this.quota(accountId);
     });
     this.removeFiles(oldFiles);
+    if (replaceId) this.onDocReset(id);
     this.onChange(id);
     return this.item(id, accountId);
   }
+
   snapshot(id: string, accountId: string): QuestionSet {
+    this.beforeRead(id);
     const item = this.item(id, accountId);
-    const row = this.db.prepare('SELECT settings,revision FROM sets WHERE id=?').get(id)!;
+    const row = this.db.prepare('SELECT settings FROM sets WHERE id=?').get(id)!;
     const settings: SetSettings = JSON.parse(String(row['settings']));
-    const questions = this.db.prepare('SELECT * FROM questions WHERE set_id=? ORDER BY pool,position,id').all(id).map((q): BankQuestion => ({
-      ...questionFields(JSON.parse(String(q['fields']))), id: String(q['id']), pool: String(q['pool']), position: Number(q['position']), revision: Number(q['revision']),
+    const questions = this.db.prepare('SELECT id,pool,position,fields FROM questions WHERE set_id=? ORDER BY pool,position,id').all(id).map((q): BankQuestion => ({
+      ...questionFields(JSON.parse(String(q['fields']))), id: String(q['id']), pool: String(q['pool']), position: Number(q['position']),
     }));
-    return { item, settings, settingsRevision: Number(row['revision']), questions,
+    return {
+      item, settings, questions,
       members: item.access === 'viewer'
         ? []
         : this.db.prepare('SELECT * FROM members WHERE set_id=?').all(id).map((m) => ({ accountId: String(m['account_id']), username: String(m['username']), access: m['access'] === 'editor' ? 'editor' : 'viewer' })),
-      reservations: this.leases(id) };
+    };
   }
+
   share(id: string, ownerId: string, accountId: string, username: string, access: unknown): void {
     if (this.access(id, ownerId) !== 'owner') return fail(403, 'Only the owner can share this set');
     if (accountId === ownerId) return fail(400, 'The owner already has access');
@@ -229,117 +300,10 @@ export class QuestionBankStore {
     this.transaction(() => {
       if (access === null) this.db.prepare('DELETE FROM members WHERE set_id=? AND account_id=?').run(id, accountId);
       else this.db.prepare('INSERT INTO members VALUES(?,?,?,?) ON CONFLICT(set_id,account_id) DO UPDATE SET access=excluded.access').run(id, accountId, username, access);
-      this.db.prepare('DELETE FROM reservations WHERE set_id=? AND account_id=?').run(id, accountId);
     });
     this.onChange(id);
   }
-  reserve(id: string, accountId: string, username: string, sessionId: string, tabId: string, sectionId: string): EditingLease {
-    this.access(id, accountId, true);
-    if (!ID.test(tabId)) return fail(400, 'Invalid browser tab');
-    if (sectionId !== 'settings' && !this.db.prepare('SELECT id FROM questions WHERE set_id=? AND id=?').get(id, sectionId)) return fail(404, 'Question not found');
-    const lease = this.transaction(() => {
-      this.expire();
-      const held = this.db.prepare('SELECT * FROM reservations WHERE set_id=? AND section_id=?').get(id, sectionId);
-      if (held && (held['session_id'] !== sessionId || held['tab_id'] !== tabId)) return fail(409, `${held['username']} is editing this question`);
-      const token = held ? String(held['token']) : randomUUID();
-      const expiresAt = this.clock() + TTL;
-      this.db.prepare('INSERT INTO reservations VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(set_id,section_id) DO UPDATE SET expires_at=excluded.expires_at').run(id, sectionId, accountId, username, sessionId, tabId, token, expiresAt);
-      return { token, expiresAt };
-    });
-    this.onChange(id);
-    return lease;
-  }
-  renew(id: string, accountId: string, sessionId: string, tabId: string, sectionId: string, token: string): EditingLease {
-    this.access(id, accountId, true);
-    this.held(id, sessionId, tabId, sectionId, token);
-    const expiresAt = this.clock() + TTL;
-    this.db.prepare('UPDATE reservations SET expires_at=? WHERE set_id=? AND section_id=?').run(expiresAt, id, sectionId);
-    return { token, expiresAt };
-  }
-  release(id: string, accountId: string, sessionId: string, tabId: string, sectionId: string, token: string): void {
-    this.access(id, accountId, true);
-    this.held(id, sessionId, tabId, sectionId, token);
-    this.db.prepare('DELETE FROM reservations WHERE set_id=? AND section_id=?').run(id, sectionId);
-    this.onChange(id);
-  }
-  save(id: string, accountId: string, sessionId: string, tabId: string, sectionId: string, token: string, revision: number, raw: unknown): void {
-    this.access(id, accountId, true);
-    this.transaction(() => {
-      this.held(id, sessionId, tabId, sectionId, token);
-      let changed: number | bigint;
-      if (sectionId === 'settings') {
-        const settings = setSettings(raw);
-        this.validateReferences(id, settings.obstacleImages.map((name) => ({ name, kind: 'vcnv' })).concat(Object.values(settings.uiConfig.miscImageSrcNames).map((name) => ({ name, kind: 'misc' }))));
-        const old: SetSettings = JSON.parse(String(this.db.prepare('SELECT settings FROM sets WHERE id=?').get(id)!['settings']));
-        if ((old.matchVersion === 23) !== (settings.matchVersion === 23)) {
-          this.expire();
-          const lockedKd = this.db.prepare(
-            "SELECT username FROM reservations WHERE set_id=? AND section_id IN (SELECT id FROM questions WHERE set_id=? AND pool LIKE 'kd-%') AND NOT (session_id=? AND tab_id=?)",
-          ).get(id, id, sessionId, tabId);
-          if (lockedKd) return fail(409, `${lockedKd['username']} is editing a Warm-up question. Wait for them to finish.`);
-          this.db.prepare("DELETE FROM reservations WHERE set_id=? AND section_id IN (SELECT id FROM questions WHERE set_id=? AND pool LIKE 'kd-%')").run(id, id);
-          this.db.prepare("DELETE FROM questions WHERE set_id=? AND pool LIKE 'kd-%'").run(id);
-        }
-        changed = this.db.prepare('UPDATE sets SET settings=?,revision=revision+1 WHERE id=? AND revision=?').run(JSON.stringify(settings), id, revision).changes;
-      } else {
-        const fields = questionFields(raw);
-        const q = this.db.prepare('SELECT pool FROM questions WHERE id=? AND set_id=?').get(sectionId, id);
-        if (!q) return fail(404, 'Question not found');
-        const kind = String(q['pool']).split('-')[0];
-        this.validateReferences(id, [fields.mediaSrcName, fields.secondaryMediaSrcName].map((name) => ({ name, kind })));
-        changed = this.db.prepare('UPDATE questions SET fields=?,revision=revision+1 WHERE id=? AND set_id=? AND revision=?').run(JSON.stringify(fields), sectionId, id, revision).changes;
-      }
-      if (!changed) return fail(409, 'Content changed. Reload before saving.');
-      this.touch(id);
-      this.quota(this.item(id, accountId).ownerId);
-    });
-    this.onChange(id);
-  }
-  addQuestion(id: string, accountId: string, pool: string, raw?: unknown, requestedPosition?: unknown): string {
-    this.access(id, accountId, true);
-    const addedId = this.transaction(() => {
-      const count = Number(this.db.prepare('SELECT COUNT(*) n FROM questions WHERE set_id=?').get(id)?.['n']);
-      if (count >= 2000) fail(413, 'Question limit reached');
-      const nextPosition = Number(this.db.prepare('SELECT COALESCE(MAX(position),-1)+1 n FROM questions WHERE set_id=? AND pool=?').get(id, pool)?.['n']);
-      const limit = pool === 'tt' ? 6 : pool === 'vcnv' ? 5 : undefined;
-      if (requestedPosition !== undefined && (limit === undefined || typeof requestedPosition !== 'number' || !Number.isInteger(requestedPosition) || requestedPosition < 0 || requestedPosition >= limit)) return fail(400, 'Invalid question position');
-      const position = typeof requestedPosition === 'number' ? requestedPosition : nextPosition;
-      if (limit !== undefined && position >= limit) return fail(400, 'Question pool is full');
-      if (this.db.prepare('SELECT 1 FROM questions WHERE set_id=? AND pool=? AND position=?').get(id, pool, position)) return fail(409, 'This question slot already exists');
-      const fields = raw === undefined ? emptyQuestion() : questionFields(raw);
-      if (fields.mediaSrcName || fields.secondaryMediaSrcName) return fail(400, 'Attach media after creating the question');
-      const questionId = this.insertQuestion(id, pool, position, fields);
-      this.quota(this.item(id, accountId).ownerId);
-      this.touch(id);
-      return questionId;
-    });
-    this.onChange(id);
-    return addedId;
-  }
-  deleteQuestion(id: string, accountId: string, questionId: string): void {
-    this.access(id, accountId, true);
-    this.transaction(() => {
-      this.expire();
-      if (this.db.prepare('SELECT 1 FROM reservations WHERE set_id=? AND section_id=?').get(id, questionId)) fail(409, 'Finish editing before deleting this question');
-      if (!this.db.prepare('DELETE FROM questions WHERE id=? AND set_id=?').run(questionId, id).changes) fail(404, 'Question not found');
-      this.touch(id);
-    });
-    this.onChange(id);
-  }
-  reorder(id: string, accountId: string, pool: string, ids: unknown): void {
-    this.access(id, accountId, true);
-    if (!Array.isArray(ids) || !ids.every((entry): entry is string => typeof entry === 'string')) return fail(400, 'Invalid question order');
-    this.transaction(() => {
-      this.assertIdle(id);
-      const rows = this.db.prepare('SELECT id FROM questions WHERE set_id=? AND pool=?').all(id, pool);
-      const valid = new Set(rows.map(row => row['id']));
-      if (ids.length !== rows.length || new Set(ids).size !== ids.length || ids.some(entry => !valid.has(entry))) return fail(409, 'Questions changed. Refresh and try again.');
-      const update = this.db.prepare('UPDATE questions SET position=? WHERE set_id=? AND id=?');
-      ids.forEach((entry, index) => update.run(index, id, entry));
-      this.touch(id);
-    });
-    this.onChange(id);
-  }
+
   rename(id: string, accountId: string, raw: unknown): QuestionSetItem {
     if (this.access(id, accountId) !== 'owner') return fail(403, 'Only the owner can rename this set');
     const name = text(raw, 80).trim();
@@ -348,79 +312,224 @@ export class QuestionBankStore {
     this.onChange(id);
     return this.item(id, accountId);
   }
+
   remove(id: string, accountId: string): void {
     if (this.access(id, accountId) !== 'owner') return fail(403, 'Only the owner can delete this set');
-    this.assertIdle(id);
     const files = this.mediaIds(id);
     this.db.prepare('DELETE FROM sets WHERE id=?').run(id);
     this.removeFiles(files);
+    this.onDocReset(id);
     this.onChange(id);
   }
-  assertIdle(id: string): void { if (this.leases(id).length) fail(409, 'Someone is editing this set. Wait for them to finish.'); }
-  leases(id: string) {
-    this.expire();
-    return this.db.prepare('SELECT * FROM reservations WHERE set_id=?').all(id).map((r) => ({ sectionId: String(r['section_id']), username: String(r['username']), tabId: String(r['tab_id']), expiresAt: Number(r['expires_at']) }));
+
+  loadYjsState(id: string): Uint8Array | null {
+    const row = this.db.prepare('SELECT yjs_state FROM sets WHERE id=?').get(id);
+    if (!row) return null;
+    const raw = row['yjs_state'];
+    return raw instanceof Uint8Array ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength) : null;
   }
-  private expire(): void { this.db.prepare('DELETE FROM reservations WHERE expires_at<=?').run(this.clock()); }
-  private held(id: string, sessionId: string, tabId: string, sectionId: string, token: string): void {
-    const row = this.db.prepare('SELECT 1 FROM reservations WHERE set_id=? AND section_id=? AND session_id=? AND tab_id=? AND token=? AND expires_at>?').get(id, sectionId, sessionId, tabId, token, this.clock());
-    if (!row) fail(409, 'Editing reservation expired. Your browser recovery copy is retained.');
+
+  loadMaterialized(id: string): { settings: SetSettings; questions: MaterializedQuestion[] } | null {
+    const row = this.db.prepare('SELECT settings FROM sets WHERE id=?').get(id);
+    if (!row) return null;
+    const settings: SetSettings = JSON.parse(String(row['settings']));
+    const questions = this.db.prepare('SELECT id,pool,position,fields FROM questions WHERE set_id=? ORDER BY pool,position,id').all(id).map((q): MaterializedQuestion => ({
+      id: String(q['id']),
+      pool: String(q['pool']),
+      position: Number(q['position']),
+      fields: questionFields(JSON.parse(String(q['fields']))),
+    }));
+    return { settings, questions };
   }
+
+  validateMaterializedDoc(
+    id: string,
+    rawSettings: SetSettings,
+    rawQuestions: MaterializedQuestion[],
+  ): { settings: SetSettings; settingsJson: string; questions: (MaterializedQuestion & { fieldsJson: string })[]; ownerId: string } {
+    const ownerId = this.ownerOf(id);
+    const validSettings = setSettings(rawSettings);
+    if (rawQuestions.length > 2000) fail(413, 'Question limit reached');
+
+    const refs: { kind: string; name: string }[] = [
+      ...validSettings.obstacleImages.map((name) => ({ kind: 'vcnv', name })),
+      ...miscImageNames(validSettings.uiConfig.miscImageSrcNames).map((name) => ({ kind: 'misc', name })),
+    ];
+    let vcnvCount = 0;
+    let ttCount = 0;
+    let projectedQuestionChars = 0;
+    const seenIds = new Set<string>();
+    const validQuestions: (MaterializedQuestion & { fieldsJson: string })[] = [];
+
+    for (const q of rawQuestions) {
+      if (!VALID_POOL_IDS.has(q.pool)) fail(400, 'Unknown question pool');
+      if (q.pool === 'vcnv' && ++vcnvCount > 5) fail(400, 'Question pool is full');
+      if (q.pool === 'tt' && ++ttCount > 6) fail(400, 'Question pool is full');
+      if (typeof q.id !== 'string' || !q.id || q.id.length > 64 || seenIds.has(q.id)) fail(400, 'Invalid question id');
+      seenIds.add(q.id);
+      const validFields = questionFields(q.fields);
+      const kind = q.pool.split('-')[0];
+      refs.push({ kind, name: validFields.mediaSrcName }, { kind, name: validFields.secondaryMediaSrcName });
+      const fieldsJson = JSON.stringify(validFields);
+      projectedQuestionChars += fieldsJson.length;
+      validQuestions.push({ id: q.id, pool: q.pool, position: q.position, fields: validFields, fieldsJson });
+    }
+
+    this.validateReferences(id, refs);
+
+    const foreignQuestion = this.db.prepare('SELECT set_id FROM questions WHERE id=?');
+    for (const q of validQuestions) {
+      const existing = foreignQuestion.get(q.id);
+      if (existing && String(existing['set_id']) !== id) fail(400, 'Invalid question id');
+    }
+
+    const settingsJson = JSON.stringify(validSettings);
+    const currentSetChars = Number(
+      this.db.prepare(`SELECT length(s.settings)+(SELECT COALESCE(SUM(length(q.fields)),0) FROM questions q WHERE q.set_id=s.id) bytes FROM sets s WHERE s.id=?`).get(id)?.['bytes'] ?? 0,
+    );
+    const projectedUsage = this.usage(ownerId) - currentSetChars + settingsJson.length + projectedQuestionChars;
+    if (projectedUsage > this.maxBytes) fail(413, 'Question bank storage is full');
+
+    return { settings: validSettings, settingsJson, questions: validQuestions, ownerId };
+  }
+
+  saveMaterializedDoc(id: string, yjsState: Uint8Array, settings: SetSettings, questions: MaterializedQuestion[]): void {
+    this.transaction(() => {
+      const { settingsJson, questions: validQuestions, ownerId } = this.validateMaterializedDoc(id, settings, questions);
+      this.db.prepare('UPDATE sets SET settings=?,yjs_state=?,revision=revision+1,updated_at=? WHERE id=?')
+        .run(settingsJson, yjsState, this.clock(), id);
+
+      const existingRows = this.db.prepare('SELECT id,pool,position,fields FROM questions WHERE set_id=?').all(id);
+      const existingById = new Map<string, { pool: string; position: number; fields: string }>();
+      for (const row of existingRows) {
+        existingById.set(String(row['id']), {
+          pool: String(row['pool']),
+          position: Number(row['position']),
+          fields: String(row['fields']),
+        });
+      }
+
+      const incomingIds = new Set(validQuestions.map((q) => q.id));
+      const deleteStmt = this.db.prepare('DELETE FROM questions WHERE id=? AND set_id=?');
+      for (const existingId of existingById.keys()) {
+        if (!incomingIds.has(existingId)) deleteStmt.run(existingId, id);
+      }
+
+      const updateStmt = this.db.prepare('UPDATE questions SET pool=?,position=?,fields=?,revision=revision+1 WHERE id=? AND set_id=?');
+      const insertStmt = this.db.prepare('INSERT INTO questions(id,set_id,pool,position,fields,revision) VALUES(?,?,?,?,?,0)');
+      for (const q of validQuestions) {
+        const prev = existingById.get(q.id);
+        if (!prev) {
+          insertStmt.run(q.id, id, q.pool, q.position, q.fieldsJson);
+        } else if (prev.pool !== q.pool || prev.position !== q.position || prev.fields !== q.fieldsJson) {
+          updateStmt.run(q.pool, q.position, q.fieldsJson, q.id, id);
+        }
+      }
+
+      this.quota(ownerId);
+    });
+    this.pruneUnreferencedMedia(id);
+  }
+
+  pruneUnreferencedMedia(setId: string, graceMs = 60_000): number {
+    const removed: { id: string; storage: BankMediaMode }[] = [];
+    this.transaction(() => {
+      const data = this.loadMaterialized(setId);
+      if (!data) return;
+
+      const referenced = new Set<string>();
+      const refKey = (kind: string, name: string): string => `${kind}\0${name}`;
+
+      for (const name of data.settings.obstacleImages) {
+        if (name) referenced.add(refKey('vcnv', name));
+      }
+      for (const name of miscImageNames(data.settings.uiConfig.miscImageSrcNames)) {
+        referenced.add(refKey('misc', name));
+      }
+      for (const q of data.questions) {
+        const kind = q.pool.split('-')[0];
+        if (q.fields.mediaSrcName) referenced.add(refKey(kind, q.fields.mediaSrcName));
+        if (q.fields.secondaryMediaSrcName) referenced.add(refKey(kind, q.fields.secondaryMediaSrcName));
+      }
+
+      const cutoff = this.clock() - graceMs;
+      const rows = this.db.prepare(
+        'SELECT id,kind,name,storage FROM media WHERE set_id=? AND created_at<=?',
+      ).all(setId, cutoff);
+
+      const deleteStmt = this.db.prepare('DELETE FROM media WHERE id=? AND set_id=?');
+      for (const row of rows) {
+        const kind = String(row['kind']);
+        const name = String(row['name']);
+        if (referenced.has(refKey(kind, name))) continue;
+        const mediaId = String(row['id']);
+        deleteStmt.run(mediaId, setId);
+        removed.push({ id: mediaId, storage: row['storage'] === 'file' ? 'file' : 'sqlite' });
+      }
+    });
+    if (removed.length > 0) this.removeFiles(removed);
+    return removed.length;
+  }
+
   private insertQuestion(id: string, pool: string, position: number, fields: QuestionFields): string {
-    if (!QUESTION_POOLS.some((p) => p.id === pool)) return fail(400, 'Unknown question pool');
+    if (!VALID_POOL_IDS.has(pool)) return fail(400, 'Unknown question pool');
     const questionId = randomUUID();
     this.db.prepare('INSERT INTO questions(id,set_id,pool,position,fields) VALUES(?,?,?,?,?)').run(questionId, id, pool, position, JSON.stringify(fields));
     return questionId;
   }
-  private touch(id: string): void { this.db.prepare('UPDATE sets SET updated_at=? WHERE id=?').run(this.clock(), id); }
+
   private validateReferences(id: string, refs: { kind: string; name: string }[]): void {
-    for (const { kind, name } of refs) if (name && !this.db.prepare('SELECT 1 FROM media WHERE set_id=? AND kind=? AND name=?').get(id, kind, name)) fail(400, 'Upload the referenced media first');
+    const check = this.db.prepare('SELECT 1 FROM media WHERE set_id=? AND kind=? AND name=?');
+    for (const { kind, name } of refs) {
+      if (name && !check.get(id, kind, name)) fail(400, 'Upload the referenced media first');
+    }
   }
+
   private addMedia(setId: string, kind: string, name: string, mime: string, size: number): string | undefined {
     const id = randomUUID();
     const result = this.db.prepare(
-      "INSERT INTO media(id,set_id,kind,name,mime,data,storage,size_bytes) VALUES(?,?,?,?,?,X'',?,?) ON CONFLICT(set_id,kind,name) DO NOTHING",
-    ).run(id, setId, kind, name, mime, this.mediaMode, size);
+      "INSERT INTO media(id,set_id,kind,name,mime,data,storage,size_bytes,created_at) VALUES(?,?,?,?,?,X'',?,?,?) ON CONFLICT(set_id,kind,name) DO NOTHING",
+    ).run(id, setId, kind, name, mime, this.mediaMode, size, this.clock());
     return result.changes ? id : undefined;
   }
+
   private mediaIds(setId: string): { id: string; storage: BankMediaMode }[] {
     return this.db.prepare('SELECT id,storage FROM media WHERE set_id=?').all(setId)
       .map(row => ({ id: String(row['id']), storage: row['storage'] === 'file' ? 'file' : 'sqlite' }));
   }
+
   private removeFiles(files: { id: string; storage: BankMediaMode }[]): void {
     for (const { id, storage } of files) {
       try { this.mediaStores[storage].remove(id); }
       catch { console.warn('Could not remove bank media', id); }
     }
   }
-  upload(id: string, accountId: string, sessionId: string, tabId: string, sectionId: string, token: string, kind: string, mime: string, bytes: Buffer): string {
+
+  uploadMedia(id: string, accountId: string, kind: string, mime: string, bytes: Buffer): string {
     this.access(id, accountId, true);
     if (!['kd', 'vcnv', 'tt', 'vd', 'chp', 'misc'].includes(kind)) return fail(400, 'Unknown media kind');
     const extension = bankMediaExtension(mime, bytes);
     if (!extension) return fail(400, 'Unsupported media type or file content');
     const name = `${randomUUID()}.${extension}`;
-    this.mediaTransaction(written => {
-      this.held(id, sessionId, tabId, sectionId, token);
-      if (sectionId === 'settings') {
-        if (kind !== 'misc' && kind !== 'vcnv') fail(400, 'Invalid media kind for settings');
-      } else {
-        const question = this.db.prepare('SELECT pool FROM questions WHERE set_id=? AND id=?').get(id, sectionId);
-        if (!question || String(question['pool']).split('-')[0] !== kind) fail(400, 'Invalid media kind for this question');
-      }
+    this.mediaTransaction((written) => {
+      const ownerId = this.ownerOf(id);
       const mediaId = this.addMedia(id, kind, name, mime, bytes.length);
       if (!mediaId) throw new Error('Duplicate media name');
-      this.quota(this.item(id, accountId).ownerId);
+      this.quota(ownerId);
       written.push({ id: mediaId, bytes });
     });
     return name;
   }
+
   media(id: string, accountId: string, kind: string, name: string): { content: StoredMedia; mime: string } {
     this.access(id, accountId);
     const row = this.db.prepare('SELECT id,storage,mime FROM media WHERE set_id=? AND kind=? AND name=?').get(id, kind, name);
     if (!row) return fail(404, 'Media not found');
     return { content: this.mediaStores[row['storage'] === 'file' ? 'file' : 'sqlite'].open(String(row['id'])), mime: String(row['mime']) };
   }
+
   files(id: string, accountId: string, maxBytes = Infinity): { folder: 'kd' | 'vcnv' | 'tt' | 'vd' | 'chp' | 'misc'; name: string; data: Buffer }[] {
+    this.beforeRead(id);
     this.access(id, accountId);
     const rows = this.db.prepare('SELECT id,storage,kind,name,size_bytes FROM media WHERE set_id=?').all(id);
     if (rows.reduce((total, row) => total + Number(row['size_bytes']), 0) > maxBytes) return fail(413, 'Room storage is full');
@@ -431,30 +540,49 @@ export class QuestionBankStore {
       return { folder, name: String(r['name']), data: readStoredMedia(content) };
     });
   }
+
   editorData(id: string, accountId: string): EditorData {
+    this.beforeRead(id);
     const doc = this.snapshot(id, accountId);
     const pool = (name: string) => doc.questions.filter((q) => q.pool === name).map(({ question, answer, type, value, mediaSrcName, secondaryMediaSrcName }) => ({ question, answer, type, value, mediaSrcName, secondaryMediaSrcName }));
-    return { uid: id, dateModified: doc.item.updatedAt, uiConfig: doc.settings.uiConfig,
+    return {
+      uid: id, dateModified: doc.item.updatedAt, uiConfig: doc.settings.uiConfig,
       matchData: { matchName: doc.settings.matchName, matchVersion: doc.settings.matchVersion, matchPos: 0, players: doc.settings.players.map((name) => ({ name, score: 0, isReady: false })) },
-      questionBank: { kd: doc.settings.matchVersion === 23 ? { o23Questions: [0,1,2].map((i) => pool(`kd-single-${i}`)) } : { o24Questions: { multiplayer: pool('kd-multi'), singleplayer: [0,1,2,3].map((i) => pool(`kd-single-${i}`)) } },
-        vcnv: { cnv: doc.settings.obstacle, cnvMediaSrcNames: doc.settings.obstacleImages, questions: pool('vcnv') }, tt: { questions: pool('tt') }, vd: { questions: [0,1,2,3].map((i) => pool(`vd-${i}`)) }, chp: { questions: pool('chp') } } };
+      questionBank: {
+        kd: doc.settings.matchVersion === 23 ? { o23Questions: [0, 1, 2].map((i) => pool(`kd-single-${i}`)) } : { o24Questions: { multiplayer: pool('kd-multi'), singleplayer: [0, 1, 2, 3].map((i) => pool(`kd-single-${i}`)) } },
+        vcnv: { cnv: doc.settings.obstacle, cnvMediaSrcNames: doc.settings.obstacleImages, questions: pool('vcnv') },
+        tt: { questions: pool('tt') },
+        vd: { questions: [0, 1, 2, 3].map((i) => pool(`vd-${i}`)) },
+        chp: { questions: pool('chp') },
+      },
+    };
   }
+
   importData(accountId: string, raw: unknown, files: { folder: string; name: string; data: Buffer }[] = [], replaceId?: string): QuestionSetItem {
     if (!record(raw) || !record(raw['matchData']) || !record(raw['questionBank'])) return fail(400, 'Expected structured editor data');
     const match = raw['matchData'];
     const bank = raw['questionBank'];
     const ui = record(raw['uiConfig']) ? raw['uiConfig'] : defaults('').uiConfig;
     const rawMisc = record(ui['miscImageSrcNames']) ? ui['miscImageSrcNames'] : {};
-    const miscImageSrcNames: Record<string, string> = {};
-    for (const slot of ['logo', 'logo-long', 'background', 'placeholder']) {
+    const miscImageSrcNames: BankMiscImages = {};
+    for (const slot of BRAND_SLOTS) {
       if (typeof rawMisc[slot] === 'string' && rawMisc[slot]) miscImageSrcNames[slot] = rawMisc[slot];
+    }
+    if (Array.isArray(rawMisc['players'])) {
+      const playerImages = rawMisc['players'].slice(0, 4).map((p: unknown) => (typeof p === 'string' ? p : ''));
+      if (playerImages.some((p) => p !== '')) miscImageSrcNames.players = playerImages;
     }
     const rawName = typeof match['matchName'] === 'string' ? match['matchName'].trim() : '';
     const matchName = (rawName || 'Bộ câu hỏi đã nhập').slice(0, 80);
     const matchVersion: MatchVersion = isMatchVersion(match['matchVersion']) ? match['matchVersion'] : DEFAULT_MATCH_VERSION;
     const obstacle = record(bank['vcnv']) ? bank['vcnv'] : {};
-    const settings = setSettings({ matchName, matchVersion, players: Array.isArray(match['players']) ? match['players'].slice(0, 4).map((p: unknown) => record(p) ? String(p['name'] ?? '') : '') : [],
-      obstacle: typeof obstacle['cnv'] === 'string' ? obstacle['cnv'] : '', obstacleImages: Array.isArray(obstacle['cnvMediaSrcNames']) ? obstacle['cnvMediaSrcNames'].slice(0, 5).map((p: unknown) => String(p ?? '')) : [], uiConfig: { darkMode: typeof ui['darkMode'] === 'boolean' ? ui['darkMode'] : true, pallette: typeof ui['pallette'] === 'number' && Number.isFinite(ui['pallette']) ? ui['pallette'] : 10, miscImageSrcNames } });
+    const settings = setSettings({
+      matchName, matchVersion,
+      players: Array.isArray(match['players']) ? match['players'].slice(0, 4).map((p: unknown) => record(p) ? String(p['name'] ?? '') : '') : [],
+      obstacle: typeof obstacle['cnv'] === 'string' ? obstacle['cnv'] : '',
+      obstacleImages: Array.isArray(obstacle['cnvMediaSrcNames']) ? obstacle['cnvMediaSrcNames'].slice(0, 5).map((p: unknown) => String(p ?? '')) : [],
+      uiConfig: { darkMode: typeof ui['darkMode'] === 'boolean' ? ui['darkMode'] : true, pallette: typeof ui['pallette'] === 'number' && Number.isFinite(ui['pallette']) ? ui['pallette'] : 10, miscImageSrcNames },
+    });
     const questions: { pool: string; fields: QuestionFields }[] = [];
     const add = (pool: string, values: unknown): void => {
       if (values === undefined) return;
@@ -495,14 +623,13 @@ export class QuestionBankStore {
       singles.forEach((pool, i) => add(`kd-single-${i}`, pool));
     }
     add('kd-multi', o24Lower['multiplayer']);
-    for (const kind of ['vcnv','tt','chp']) { const round = bank[kind]; if (record(round)) add(kind, round['questions']); }
+    for (const kind of ['vcnv', 'tt', 'chp']) { const round = bank[kind]; if (record(round)) add(kind, round['questions']); }
     const vd = bank['vd'];
     if (record(vd) && vd['questions'] !== undefined) {
       if (!Array.isArray(vd['questions']) || vd['questions'].length > 4) return fail(400, 'Invalid finishing pools');
       vd['questions'].forEach((pool, i) => add(`vd-${i}`, pool));
     }
     if (questions.length > 2000) return fail(413, 'Question limit reached');
-    // Local media is uploaded separately as ordinary files after creating the set.
     return this.create(accountId, settings.matchName, settings, questions, files, replaceId);
   }
 }

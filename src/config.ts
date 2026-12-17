@@ -43,8 +43,6 @@ export interface ServerConfig {
    * the default room off. Off (default): one venue, exactly as before.
    */
   multiRoom: boolean;
-  /** Deprecated username list; ignored for authorization (use serverAdminIds / bootstrapAdmin). */
-  serverAdmins: string[];
   /** Stable account IDs authorized to change server-wide branding (multiRoom). */
   serverAdminIds: string[];
   /** Optional operator account provisioned at startup and granted server-wide branding authority. */
@@ -179,10 +177,6 @@ export function loadConfig(): ServerConfig {
     uploadLimitBytes: num('uploadLimitMb', DEFAULTS.uploadLimitMb) * BYTES_PER_MB,
     ...(mediaOrigin ? { mediaOrigin } : {}),
     multiRoom,
-    serverAdmins:
-      process.env['LEGENDARY_SERVERADMINS']?.split(',').map((name) => name.trim()).filter(Boolean) ??
-      (fileConfig['serverAdmins'] as string[] | undefined) ??
-      [],
     serverAdminIds:
       process.env['LEGENDARY_SERVERADMINIDS']?.split(',').map((id) => id.trim()).filter(Boolean) ??
       (fileConfig['serverAdminIds'] as string[] | undefined) ??

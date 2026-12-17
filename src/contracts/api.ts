@@ -205,7 +205,7 @@ export type BrandSlot = (typeof BRAND_SLOTS)[number];
 export interface UiConfig {
   darkMode: boolean;
   pallette: number;
-  miscImageSrcNames: Partial<Record<BrandSlot, string>>;
+  miscImageSrcNames: Partial<Record<BrandSlot, string>> & { players?: string[] };
 }
 export interface PublicUi {
   darkMode: boolean;

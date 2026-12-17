@@ -1,7 +1,7 @@
 // Hosted-mode (multiRoom) auth checks against a running server.
 // Run from the Legendary repo root:
 //   node <this file> <port> <roomsDir> [stage [arg]]
-// Server must run with LEGENDARY_MULTIROOM=true and serverAdmins=["opsadmin"].
+// Server must run with LEGENDARY_MULTIROOM=true and LEGENDARY_BOOTSTRAPADMIN=opsadmin:ops-admin-pass-1.
 // Stages: (none) full suite; "persist-create" prints JSON; "persist-verify <json>".
 import { createRequire } from 'module';
 import { existsSync } from 'fs';

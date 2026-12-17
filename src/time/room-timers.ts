@@ -17,75 +17,14 @@ import { Countdown, DecisionOwner } from './countdown';
 import type { ServerTime } from './server-time';
 
 const MS_PER_SECOND = 1000;
-const DECISION_STEP_MS = 100;
 /** A client relay of a timed SFX the server just auto-played is ignored within this window. */
 const SFX_DEDUPE_MS = 1500;
-
-/**
- * Old per-tick events, emitted from the new countdowns with the old value
- * semantics. Only schedules while a countdown runs. Delete this class and its
- * two call sites in RoomTimers to drop the legacy protocol.
- */
-export class LegacyClockBridge {
-  private readonly cancels = new Map<TimerId, () => void>();
-
-  constructor(
-    private readonly channel: RoomChannel,
-    private readonly time: ServerTime,
-  ) {}
-
-  onChange(view: CountdownView, countdown: Countdown): void {
-    this.cancels.get(view.id)?.();
-    this.cancels.delete(view.id);
-    const live = view.status === 'running';
-    const ended = view.status === 'expired' || view.status === 'stopped';
-    switch (view.id) {
-      case 'main':
-        if (live) this.tick(countdown, MS_PER_SECOND, (n) => this.channel.emit('update-clock', n));
-        else if (view.status === 'paused') this.channel.emit('update-clock', Math.ceil(view.remainingMs / MS_PER_SECOND));
-        else if (ended) this.channel.emit('update-clock', 0);
-        break;
-      case 'kdDecision': {
-        const isPlayer = view.owner === 'player';
-        if (live) this.tick(countdown, DECISION_STEP_MS, (n) => this.channel.emit('update-3s-timer-kd', n, isPlayer));
-        else if (ended) {
-          if (isPlayer && view.status === 'stopped') this.channel.emit('update-3s-timer-kd', 0, true);
-          this.channel.emit('update-3s-timer-kd', 0, view.status === 'stopped' ? false : isPlayer);
-        }
-        break;
-      }
-      case 'vdSteal':
-        if (live) this.tick(countdown, DECISION_STEP_MS, (n) => this.channel.emit('update-5s-countdown-vd', n));
-        else if (ended) this.channel.emit('update-5s-countdown-vd', 0);
-        break;
-    }
-  }
-
-  dispose(): void {
-    for (const cancel of this.cancels.values()) cancel();
-    this.cancels.clear();
-  }
-
-  /** Emit the current step count now, then again at each boundary until expiry. */
-  private tick(countdown: Countdown, stepMs: number, emit: (steps: number) => void, at = this.time.mono()): void {
-    const steps = Math.ceil(countdown.remainingMs(at) / stepMs);
-    emit(steps);
-    const deadline = countdown.deadlineMono;
-    if (steps <= 1 || deadline === null) return;
-    const next = deadline - (steps - 1) * stepMs;
-    this.cancels.set(
-      countdown.id,
-      this.time.schedule(next, () => this.tick(countdown, stepMs, emit, Math.max(this.time.mono(), next))),
-    );
-  }
-}
 
 /** Every countdown a room owns, plus the 'clock-state' broadcast. */
 export class RoomTimers {
   readonly main: Countdown;
   readonly kdDecision: Countdown;
   readonly vdSteal: Countdown;
-  private readonly bridge: LegacyClockBridge;
   private readonly env: PolicyEnv;
   /** Multiplayer KD flow claims a decision expiry by returning true; otherwise the legacy policy runs. */
   kdExpiryHandler: ((owner: DecisionOwner | undefined) => boolean) | null = null;
@@ -100,17 +39,16 @@ export class RoomTimers {
     private readonly rules: GameRules,
     readonly time: ServerTime,
   ) {
-    this.bridge = new LegacyClockBridge(channel, time);
     this.env = { channel, session, store, mainHasTime: () => (this.main.isRunning() || this.main.isPaused()) && this.main.remainingMs() > 0 };
     this.main = new Countdown('main', time, { onChange: (view) => this.onMainChange(view) });
     this.kdDecision = new Countdown('kdDecision', time, {
-      onChange: (view) => this.onDecisionChange(view, this.kdDecision),
+      onChange: (view) => this.onDecisionChange(view),
       onExpire: (owner) => {
         if (!this.kdExpiryHandler?.(owner)) onKdDecisionExpired(this.env, owner);
       },
     });
     this.vdSteal = new Countdown('vdSteal', time, {
-      onChange: (view) => this.onDecisionChange(view, this.vdSteal),
+      onChange: (view) => this.onDecisionChange(view),
       onExpire: () => onVdStealClosed(this.env),
     });
   }
@@ -187,21 +125,18 @@ export class RoomTimers {
     this.main.dispose();
     this.kdDecision.dispose();
     this.vdSteal.dispose();
-    this.bridge.dispose();
   }
 
   private onMainChange(view: CountdownView): void {
     this.persistPaused(view);
     this.channel.emit('clock-state', view);
-    this.bridge.onChange(view, this.main);
     if (view.status === 'paused' || view.status === 'expired' || view.status === 'stopped') {
       onMainEnded(this.env, clockRoundOf(this.store.getMatch().position));
     }
   }
 
-  private onDecisionChange(view: CountdownView, countdown: Countdown): void {
+  private onDecisionChange(view: CountdownView): void {
     this.channel.emit('clock-state', view);
-    this.bridge.onChange(view, countdown);
   }
 
   /** The persisted carrier: ceil seconds while paused, 0 otherwise. */

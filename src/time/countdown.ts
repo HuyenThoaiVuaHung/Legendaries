@@ -140,7 +140,7 @@ export class Countdown {
   remainingMs(at: number = this.time.mono()): number {
     switch (this.state) {
       case 'running':
-        return Math.max(0, (this.deadline ?? at) - at);
+        return Math.min(this.duration, Math.max(0, (this.deadline ?? at) - at));
       case 'pending':
         return this.duration;
       case 'paused':

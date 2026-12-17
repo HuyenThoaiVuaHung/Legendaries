@@ -291,13 +291,6 @@ export interface SoundboardStateUpdate {
 export interface LiveStateSnapshot {
   /** Server epoch ms when this snapshot was built (avoids client clock skew). */
   serverTime: number;
-  /** @deprecated use `timers.main`; kept for one release. */
-  clock: {
-    running: boolean;
-    remaining: number;
-    maxSeconds: number;
-    paused: boolean;
-  };
   timers: Record<TimerId, CountdownView>;
   activeLoopSfx: ActiveAudioState | null;
   activeTimedSfx: ActiveAudioState | null;

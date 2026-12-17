@@ -8,6 +8,7 @@
  * The default room keeps the old verify-identity semantics: an unknown or
  * missing secret is never an error — it resolves to a Viewer identity.
  */
+import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
 import { ServerConfig } from '../config';
 import { Role, TokenPayload } from '../contracts/api';
 import { SessionRecord, SessionStore } from './session.store';
@@ -24,7 +25,11 @@ export interface AccountIdentity {
   accountId: string;
 }
 
+const DEFAULT_BANK_MEDIA_TICKET_TTL_MS = 30 * 60 * 1000;
+
 export class AuthService {
+  private readonly mediaTicketSecret = randomBytes(32);
+
   constructor(
     private readonly config: ServerConfig,
     readonly sessions: SessionStore,
@@ -78,5 +83,54 @@ export class AuthService {
       return null;
     }
     return { sessionId: session.id, accountId: session.record.accountId };
+  }
+
+  /** Sign a short-lived HMAC-SHA256 ticket scoped to one account session and bank set. */
+  signBankMediaTicket(
+    accountId: string,
+    sessionId: string,
+    setId: string,
+    ttlMs = DEFAULT_BANK_MEDIA_TICKET_TTL_MS,
+  ): string {
+    const payload = Buffer.from(
+      JSON.stringify({ a: accountId, s: sessionId, b: setId, e: Date.now() + ttlMs }),
+      'utf8',
+    ).toString('base64url');
+    const sig = createHmac('sha256', this.mediaTicketSecret).update(payload).digest('base64url');
+    return `${payload}.${sig}`;
+  }
+
+  /** Verify a bank media ticket for `expectedSetId`, ensuring expiry and live session. */
+  verifyBankMediaTicket(
+    ticket: string,
+    expectedSetId: string,
+  ): { accountId: string; sessionId: string } | null {
+    if (typeof ticket !== 'string' || ticket.length === 0 || ticket.length > 1024) return null;
+    const dot = ticket.indexOf('.');
+    if (dot <= 0 || dot === ticket.length - 1 || ticket.indexOf('.', dot + 1) !== -1) return null;
+    const payloadB64 = ticket.slice(0, dot);
+    const sigB64 = ticket.slice(dot + 1);
+    const expected = createHmac('sha256', this.mediaTicketSecret).update(payloadB64).digest();
+    const given = Buffer.from(sigB64, 'base64url');
+    if (given.length !== expected.length || !timingSafeEqual(given, expected)) return null;
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+    } catch {
+      return null;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const rec = parsed as Record<string, unknown>;
+    if (
+      typeof rec['a'] !== 'string' || !rec['a'] ||
+      typeof rec['s'] !== 'string' || !rec['s'] ||
+      typeof rec['b'] !== 'string' || rec['b'] !== expectedSetId ||
+      typeof rec['e'] !== 'number' || !Number.isFinite(rec['e']) || rec['e'] <= Date.now()
+    ) {
+      return null;
+    }
+    if (!this.sessions.isAlive(rec['s'])) return null;
+    return { accountId: rec['a'], sessionId: rec['s'] };
   }
 }

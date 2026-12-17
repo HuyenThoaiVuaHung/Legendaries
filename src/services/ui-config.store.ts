@@ -19,6 +19,12 @@ export class UiConfigStore {
         const name = value.miscImageSrcNames?.[slot];
         if (typeof name === 'string') names[slot] = name;
       }
+      if (Array.isArray(value.miscImageSrcNames?.players)) {
+        const players = value.miscImageSrcNames.players
+          .slice(0, 4)
+          .map((name) => (typeof name === 'string' ? name : ''));
+        if (players.some((name) => name !== '')) names.players = players;
+      }
       return {
         darkMode: value.darkMode === true,
         pallette:

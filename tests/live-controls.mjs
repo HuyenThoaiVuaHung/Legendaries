@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { io } from 'socket.io-client';
+import * as Y from 'yjs';
 
 const base = `http://localhost:${process.argv[2] ?? '8080'}`;
 const suffix = randomUUID().slice(0, 8);
@@ -50,6 +51,62 @@ function makeWavBuffer() {
 
 const PNG_HEADER = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
 
+async function connectBank(token, setId) {
+  const doc = new Y.Doc();
+  const socket = io(base + '/bank', {
+    autoConnect: false, reconnection: false, forceNew: true,
+    auth: { token, setId, tabId: randomUUID() },
+  });
+  sockets.push(socket);
+  const synced = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Bank Yjs sync timed out')), 5000);
+    socket.on('yjs:sync-step1', () => {
+      socket.emit('yjs:sync-step1', Y.encodeStateVector(doc));
+    });
+    socket.once('yjs:sync-step2', (raw) => {
+      Y.applyUpdate(doc, new Uint8Array(raw), 'remote');
+      clearTimeout(timer);
+      resolve();
+    });
+    socket.on('yjs:update', (raw) => Y.applyUpdate(doc, new Uint8Array(raw), 'remote'));
+    socket.once('connect_error', (err) => { clearTimeout(timer); reject(err); });
+  });
+  socket.connect();
+  await synced;
+  return { socket, doc };
+}
+
+async function addBankQuestion(socket, doc, poolId, fields) {
+  let update;
+  const onUpdate = (u, origin) => { if (origin === 'local') update = u; };
+  doc.on('update', onUpdate);
+  try {
+    doc.transact(() => {
+      const id = randomUUID();
+      const qMap = new Y.Map();
+      const qText = new Y.Text();
+      qText.insert(0, fields.question);
+      const aText = new Y.Text();
+      aText.insert(0, fields.answer);
+      qMap.set('question', qText);
+      qMap.set('answer', aText);
+      qMap.set('type', fields.type ?? 0);
+      qMap.set('value', fields.value ?? 0);
+      qMap.set('mediaSrcName', '');
+      qMap.set('secondaryMediaSrcName', '');
+      doc.getMap('questions').set(id, qMap);
+      doc.getMap('pools').get(poolId).push([id]);
+    }, 'local');
+  } finally {
+    doc.off('update', onUpdate);
+  }
+  const ack = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('yjs:update ack timed out')), 5000);
+    socket.emit('yjs:update', update, (res) => { clearTimeout(timer); resolve(res); });
+  });
+  assert.equal(ack?.ok, true, ack?.error);
+}
+
 try {
   const host = await request('/api/accounts', 201, {
     method: 'POST',
@@ -62,11 +119,8 @@ try {
     method: 'POST',
     body: { name: 'Live Sync Set' },
   });
-  await request(`/api/bank/${set.id}/questions`, 201, {
-    token: host.token,
-    method: 'POST',
-    body: { pool: 'chp', fields: { question: 'Initial CHP', answer: 'A1', type: 0, value: 0 } },
-  });
+  const bankClient = await connectBank(host.token, set.id);
+  await addBankQuestion(bankClient.socket, bankClient.doc, 'chp', { question: 'Initial CHP', answer: 'A1', type: 0, value: 0 });
 
   const room = await request('/api/rooms', 201, {
     token: host.token,
@@ -88,11 +142,7 @@ try {
     body: { position: 'VCNV_Q' },
   });
 
-  await request(`/api/bank/${set.id}/questions`, 201, {
-    token: host.token,
-    method: 'POST',
-    body: { pool: 'chp', fields: { question: 'Synced CHP', answer: 'A2', type: 0, value: 0 } },
-  });
+  await addBankQuestion(bankClient.socket, bankClient.doc, 'chp', { question: 'Synced CHP', answer: 'A2', type: 0, value: 0 });
 
   const secretAdmin = await request('/api/rooms/join', 200, {
     method: 'POST',

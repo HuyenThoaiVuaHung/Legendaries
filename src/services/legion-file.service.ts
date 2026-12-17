@@ -296,6 +296,13 @@ export class LegionFileService {
       const stored = typeof name === 'string' ? (miscMap?.get(name) ?? miscMap?.get(sanitizeFileName(name))) : undefined;
       if (stored) names[slot] = stored;
     }
+    if (Array.isArray(raw?.miscImageSrcNames?.players)) {
+      const players = raw.miscImageSrcNames.players.slice(0, PLAYER_COUNT).map((name) => {
+        if (typeof name !== 'string' || !name) return '';
+        return miscMap?.get(name) ?? miscMap?.get(sanitizeFileName(name)) ?? '';
+      });
+      if (players.some((name) => name !== '')) names.players = players;
+    }
     this.ui.set({
       darkMode: raw?.darkMode === true,
       pallette: typeof raw?.pallette === 'number' && Number.isFinite(raw.pallette) ? raw.pallette : 0,
@@ -428,9 +435,20 @@ export class LegionFileService {
         }
       }
     }
-    for (const name of new Set(Object.values(this.ui.get().miscImageSrcNames))) {
-      const path = name ? this.media.resolve('misc', name) : undefined;
-      if (path && name) files.push({ folder: 'misc', name, data: readFileSync(path) });
+    const miscUi = this.ui.get().miscImageSrcNames;
+    const miscNames = new Set<string>();
+    for (const slot of BRAND_SLOTS) {
+      const name = miscUi[slot];
+      if (typeof name === 'string' && name) miscNames.add(name);
+    }
+    if (Array.isArray(miscUi.players)) {
+      for (const name of miscUi.players) {
+        if (typeof name === 'string' && name) miscNames.add(name);
+      }
+    }
+    for (const name of miscNames) {
+      const path = this.media.resolve('misc', name);
+      if (path) files.push({ folder: 'misc', name, data: readFileSync(path) });
     }
     return files;
   }
@@ -455,6 +473,24 @@ export class LegionFileService {
         }
       } else {
         delete ui.miscImageSrcNames[slot];
+      }
+    }
+    if (Array.isArray(ui.miscImageSrcNames.players)) {
+      const resolvedPlayers = ui.miscImageSrcNames.players.slice(0, PLAYER_COUNT).map((name) => {
+        const path = name ? this.media.resolve('misc', name) : undefined;
+        if (path && name) {
+          if (!addedMisc.has(name)) {
+            zip.addLocalFile(path, 'misc', name);
+            addedMisc.add(name);
+          }
+          return name;
+        }
+        return '';
+      });
+      if (resolvedPlayers.some((name) => name !== '')) {
+        ui.miscImageSrcNames.players = resolvedPlayers;
+      } else {
+        delete ui.miscImageSrcNames.players;
       }
     }
     zip.addFile(EDITOR_DATA_ENTRY, Buffer.from(JSON.stringify(editorData)));

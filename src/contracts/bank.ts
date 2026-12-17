@@ -1,14 +1,26 @@
 export type BankAccess = 'owner' | 'editor' | 'viewer';
 export type MatchVersion = 23 | 24 | 25 | 26;
 export const MATCH_VERSIONS: readonly MatchVersion[] = [23, 24, 25, 26];
+export type CollabSection = 'general' | 'kd' | 'vcnv' | 'tt' | 'vd' | 'chp';
+export const COLLAB_SECTIONS: readonly CollabSection[] = ['general', 'kd', 'vcnv', 'tt', 'vd', 'chp'];
+
+export interface BankMiscImages {
+  logo?: string;
+  'logo-long'?: string;
+  background?: string;
+  placeholder?: string;
+  players?: string[];
+}
+
 export interface SetSettings {
   matchName: string;
   matchVersion: MatchVersion;
   players: string[];
   obstacle: string;
   obstacleImages: string[];
-  uiConfig: { darkMode: boolean; pallette: number; miscImageSrcNames: Record<string, string> };
+  uiConfig: { darkMode: boolean; pallette: number; miscImageSrcNames: BankMiscImages };
 }
+
 export interface QuestionFields {
   question: string;
   answer: string;
@@ -17,19 +29,87 @@ export interface QuestionFields {
   mediaSrcName: string;
   secondaryMediaSrcName: string;
 }
-export interface BankQuestion extends QuestionFields { id: string; pool: string; position: number; revision: number }
+
+export interface BankQuestion extends QuestionFields {
+  id: string;
+  pool: string;
+  position: number;
+}
+
 export interface QuestionSetItem {
-  id: string; name: string; matchName: string; ownerId: string; access: BankAccess;
-  sizeBytes: number; createdAt: number; updatedAt: number;
+  id: string;
+  name: string;
+  matchName: string;
+  ownerId: string;
+  access: BankAccess;
+  sizeBytes: number;
+  createdAt: number;
+  updatedAt: number;
 }
-export interface BankReservation { sectionId: string; username: string; tabId: string; expiresAt: number }
-export interface BankMember { accountId: string; username: string; access: 'editor' | 'viewer' }
+
+export interface BankMember {
+  accountId: string;
+  username: string;
+  access: 'editor' | 'viewer';
+}
+
 export interface QuestionSet {
-  item: QuestionSetItem; settings: SetSettings; settingsRevision: number;
-  questions: BankQuestion[]; members: BankMember[]; reservations: BankReservation[];
+  item: QuestionSetItem;
+  settings: SetSettings;
+  questions: BankQuestion[];
+  members: BankMember[];
+  /** Short-lived HMAC-signed ticket allowing direct HTTP Range streaming of bank media. */
+  mediaTicket?: string;
 }
-export interface EditingLease { token: string; expiresAt: number }
-export interface BankPresence { username: string; tabId: string }
+
+export interface BankTextSelection {
+  /** Base64-encoded Y.RelativePosition for selection anchor. */
+  anchor: string;
+  /** Base64-encoded Y.RelativePosition for selection head (caret). */
+  head: string;
+}
+
+export interface BankPresenceState {
+  route: CollabSection;
+  /** Sub-view identifier such as 'multi', 'single-0', 'pack-0', 'p-0', 'q-0'. */
+  subTab?: string;
+  /** Question UUID or 'settings'. */
+  anchorId?: string;
+  /** Field within anchorId: 'question' | 'answer' | 'value' | 'obstacle' | 'matchName' | 'player-0'..3 etc. */
+  field?: string;
+  /** Live Yjs relative caret/selection when focused in a Y.Text field. */
+  selection?: BankTextSelection;
+  /** True when the user recently typed. */
+  typing?: boolean;
+}
+
+export interface BankPresence extends BankPresenceState {
+  accountId: string;
+  username: string;
+  access: BankAccess;
+  tabId: string;
+  colorIndex: number;
+  lastActiveAt: number;
+}
+
+export type BankActivityKind = 'join' | 'edit' | 'add' | 'delete' | 'reorder' | 'media' | 'settings' | 'replace';
+
+export interface BankActivityInput {
+  kind: BankActivityKind;
+  summary: string;
+  route: CollabSection;
+  subTab?: string;
+  anchorId?: string;
+}
+
+export interface BankActivityEvent extends BankActivityInput {
+  id: string;
+  accountId: string;
+  username: string;
+  colorIndex: number;
+  ts: number;
+}
+
 export const QUESTION_POOLS = [
   { id: 'kd-multi', label: 'Khởi động · Chung' },
   ...Array.from({ length: 4 }, (_, i) => ({ id: `kd-single-${i}`, label: `Khởi động · Thí sinh ${i + 1}` })),
@@ -38,3 +118,15 @@ export const QUESTION_POOLS = [
   ...Array.from({ length: 4 }, (_, i) => ({ id: `vd-${i}`, label: `Về đích · Thí sinh ${i + 1}` })),
   { id: 'chp', label: 'Câu hỏi phụ' },
 ];
+
+export const COLLAB_PALETTE_SIZE = 10;
+
+/** Deterministic color slot in [0, COLLAB_PALETTE_SIZE) for an accountId. */
+export function collabColorIndex(accountId: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < accountId.length; i++) {
+    hash ^= accountId.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0) % COLLAB_PALETTE_SIZE;
+}
