@@ -17,6 +17,7 @@ const results = new Map([
   ['rooms-auth persist-verify', 'FAIL'],
   ['rooms-isolation', 'FAIL'],
   ['bank', 'FAIL'],
+  ['live-controls', 'FAIL'],
   ['unsafe trust proxy', 'FAIL'],
   ['unsafe default secrets bind', 'FAIL'],
   ['limits', 'FAIL'],
@@ -166,6 +167,7 @@ try {
     await runSuite('rooms-api', 'rooms-api.mjs', args);
     await runSuite('security-audit', 'security-audit.mjs', [String(port)]);
     await runSuite('bank', 'bank.mjs', args);
+    await runSuite('live-controls', 'live-controls.mjs', [String(port)]);
     await runSuite('kd-flow', 'kd-flow.mjs', [String(port)]);
     const saved = await runSuite('rooms-auth persist-create', 'rooms-auth.mjs', [...args, 'persist-create'], { capture: true });
     await stopServer();

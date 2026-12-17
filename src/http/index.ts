@@ -22,6 +22,7 @@ import { createAuthRoutes } from './auth.routes';
 import { createConfigRoutes } from './config.routes';
 import { createMatchRoutes } from './match.routes';
 import { createMediaRoutes } from './media.routes';
+import { createSoundboardRoutes } from './soundboard.routes';
 import { attachRoom, bearerToken, denyDefaultRoom } from './middleware';
 import { createRoomRoutes } from './room.routes';
 
@@ -63,12 +64,13 @@ export function createApiRouter(deps: ApiDeps): Router {
   }
   // In hosted mode the default room is unreachable through any game endpoint.
   router.use(
-    ['/api/match', '/api/rounds', '/api/config', '/api/media', '/api/brand', '/media'],
+    ['/api/match', '/api/rounds', '/api/config', '/api/media', '/api/brand', '/api/soundboard', '/media'],
     denyDefaultRoom(multiRoom),
   );
   router.use(createConfigRoutes(deps));
   router.use(createMatchRoutes(deps));
   router.use(createMediaRoutes(deps));
+  router.use(createSoundboardRoutes(deps));
   return router;
 }
 

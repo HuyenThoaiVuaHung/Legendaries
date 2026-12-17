@@ -34,14 +34,18 @@ import {
   RoomInfo,
   RotateSecretRequest,
   RotateSecretRole,
+  SyncFromBankResponse,
   TokenPayload,
   TransferRoomRequest,
 } from '../contracts/api';
+import { ROUND_KINDS } from '../contracts/game';
 import { applyRuleOverrides, PLAYER_COUNT, rulesForMatchVersion } from '../game.rules';
 import { Room } from '../rooms/room';
 import { DEFAULT_ROOM_ID } from '../rooms/room.registry';
 import { BankError, QuestionBankStore } from '../services/question-bank.store';
-import { QuotaError } from '../services/legion-file.service';
+import { QuotaError, UnsupportedMediaError } from '../services/legion-file.service';
+import { emitRoundUpdate } from '../services/round-view';
+import { publicConfig } from './config.routes';
 import { bankError } from './bank.routes';
 import { AccountStore } from '../services/account.store';
 import { AuthedRequest, accountOf, identityOf, param, requireAccount, requireAuth, roomOf } from './middleware';
@@ -144,6 +148,7 @@ export function createRoomRoutes(deps: ApiDeps, accounts: AccountStore, bank: Qu
         const files = bank.files(bankItemId, accountId, maxMediaBytes);
         const editorData = bank.editorData(bankItemId, accountId);
         applyRuleOverrides(room.rules, rulesForMatchVersion(editorData.matchData.matchVersion));
+        room.meta.sourceBankItemId = bankItemId;
         rooms.saveMeta(room);
         room.legionFiles.importData(editorData, files, { maxMediaBytes });
         room.store.round('vcnv').update((vcnv) => {
@@ -401,6 +406,75 @@ export function createRoomRoutes(deps: ApiDeps, accounts: AccountStore, bank: Qu
     }
   });
 
+  router.post(API_PATHS.syncFromBank, adminOnly, (req, res) => {
+    const room = createdRoomOf(req, res);
+    if (!room) return;
+    const accountId = (req as AuthedRequest).identity?.accountId;
+    if (!accountId || accountId !== room.meta.ownerAccountId) {
+      fail(res, 403, 'Only the room owner can sync from the bank');
+      return;
+    }
+    const rawId = req.body?.bankItemId;
+    if (rawId !== undefined && typeof rawId !== 'string') {
+      fail(res, 400, 'Invalid question set');
+      return;
+    }
+    const targetId = (typeof rawId === 'string' && rawId.trim() !== '')
+      ? rawId.trim()
+      : room.meta.sourceBankItemId;
+    if (!targetId) {
+      fail(res, 400, 'Select a question set to sync from');
+      return;
+    }
+    try {
+      bank.access(targetId, accountId, true);
+      bank.assertIdle(targetId);
+      const maxMediaBytes = room.quotaRemaining(config.roomMediaQuotaBytes);
+      const files = bank.files(targetId, accountId, maxMediaBytes);
+      const editorData = bank.editorData(targetId, accountId);
+      const result = room.legionFiles.importData(editorData, files, {
+        maxMediaBytes,
+        preserveMatchState: true,
+      });
+      room.store.round('vcnv').update((vcnv) => {
+        vcnv.obstacle.value = room.rules.obstacleValueByRevealedCount[0] ?? vcnv.obstacle.value;
+      });
+      room.session.kdCurrentQuestion = null;
+      room.session.kdCurrentQuestionNo = 0;
+      room.session.vcnvCurrentQuestionId = null;
+      room.session.vcnvHighlightedQuestionId = null;
+      room.session.vdCurrentQuestion = undefined;
+      room.session.chpCurrentQuestion = null;
+      room.meta.sourceBankItemId = targetId;
+      rooms.saveMeta(room);
+
+      room.channel.emit('update-config', publicConfig(room, config));
+      room.channel.emit(MATCH_UPDATE_EVENT, room.store.getMatch());
+      for (const kind of ROUND_KINDS) {
+        emitRoundUpdate(room, kind, room.store.round(kind).get());
+      }
+      const response: SyncFromBankResponse = {
+        ...result,
+        sourceBankItemId: targetId,
+      };
+      res.json(response);
+    } catch (err) {
+      if (err instanceof QuotaError) {
+        fail(res, 413, 'Room storage is full');
+        return;
+      }
+      if (err instanceof UnsupportedMediaError) {
+        fail(res, 415, err.message);
+        return;
+      }
+      if (err instanceof BankError) {
+        fail(res, err.status, err.message);
+        return;
+      }
+      fail(res, 400, err instanceof Error ? err.message : String(err));
+    }
+  });
+
   router.get(API_PATHS.currentRoom, requireAuth(auth), (req, res) => {
     const room = createdRoomOf(req, res);
     if (!room) return;
@@ -414,6 +488,7 @@ export function createRoomRoutes(deps: ApiDeps, accounts: AccountStore, bank: Qu
       ownerAccountId: room.meta.ownerAccountId,
       mediaBytes: room.media.usageBytes(),
       mediaQuotaBytes: config.roomMediaQuotaBytes,
+      ...(room.meta.sourceBankItemId ? { sourceBankItemId: room.meta.sourceBankItemId } : {}),
     };
     if (identityOf(req).roleId === Role.Admin) info.secrets = room.meta.secrets;
     res.json(info);

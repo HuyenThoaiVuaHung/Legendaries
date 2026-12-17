@@ -30,8 +30,9 @@ import { publicConfig } from './config.routes';
 import { bearerToken, identityOf, param, requireAuth, roomOf } from './middleware';
 import type { ApiDeps } from './index';
 
-/** Round kinds plus the catch-all bucket for unclassified assets. */
-const MEDIA_KINDS: readonly string[] = [...ROUND_KINDS, 'misc'];
+/** Round kinds plus the catch-all bucket and per-room soundboard audio. */
+const MEDIA_KINDS: readonly string[] = [...ROUND_KINDS, 'misc', 'soundboard'];
+const UPLOAD_MEDIA_KINDS: readonly string[] = [...ROUND_KINDS, 'misc'];
 
 /** Fixed destinations keep overrides inside the recognised Legion brand set. */
 const BRAND_ASSET_PATHS: Readonly<Record<BrandAssetKey, string>> = {
@@ -140,7 +141,7 @@ export function createMediaRoutes(deps: ApiDeps): Router {
       next('route');
       return;
     }
-    if (!MEDIA_KINDS.includes(kind)) {
+    if (!UPLOAD_MEDIA_KINDS.includes(kind)) {
       badRequest(res, `Unknown media kind: ${kind}`);
       return;
     }

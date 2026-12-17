@@ -1,5 +1,5 @@
 import { randomBytes } from 'crypto';
-import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'fs';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'path';
 
 /** 16 random bytes = 32-char hex prefix making uploaded/imported media URLs unguessable. */
@@ -80,6 +80,24 @@ export class MediaStore {
     const safeName = sanitizeFileName(fileName);
     this.write(kind, safeName, buffer);
     return safeName;
+  }
+
+  /** Delete a managed media file under `<mediaDir>/<kind>/<name>`, if present. */
+  remove(kind: string, name: string): boolean {
+    if (!isSafePathSegment(kind) || !isSafePathSegment(name)) return false;
+    const target = join(this.mediaDir, kind, name);
+    if (!existsSync(target)) return false;
+    const size = statSync(target).size;
+    try {
+      unlinkSync(target);
+      if (this.cachedUsageBytes !== undefined) {
+        this.cachedUsageBytes = Math.max(0, this.cachedUsageBytes - size);
+      }
+      return true;
+    } catch {
+      this.cachedUsageBytes = undefined;
+      return false;
+    }
   }
 
   /**

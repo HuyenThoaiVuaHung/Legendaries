@@ -206,7 +206,11 @@ export class LegionFileService {
   }
 
   /** Load structured content and media directly, without an archive. */
-  importData(editorData: EditorData, files: { folder: MediaFolder; name: string; data: Buffer }[], options: { maxMediaBytes?: number } = {}): LegionImportResponse {
+  importData(
+    editorData: EditorData,
+    files: { folder: MediaFolder; name: string; data: Buffer }[],
+    options: { maxMediaBytes?: number; preserveMatchState?: boolean } = {},
+  ): LegionImportResponse {
     const totalMediaBytes = files.reduce((sum, file) => sum + file.data.length, 0);
     if (options.maxMediaBytes !== undefined && totalMediaBytes > options.maxMediaBytes) {
       throw new QuotaError();
@@ -301,20 +305,28 @@ export class LegionFileService {
     const matchName = editorData.matchData.matchName ?? '';
     const importedPlayers = editorData.matchData.players ?? [];
 
-    this.store.updateMatch((match) => {
-      match.matchName = matchName;
-      match.position = IMPORT_START_POSITION;
-      match.pausedTimerSeconds = 0;
-      match.players = Array.from({ length: PLAYER_COUNT }, (_, index) => ({
-        id: index + 1,
-        name: importedPlayers[index]?.name ?? match.players[index]?.name ?? '',
-        score: 0,
-        isReady: false,
-      }));
-      for (const kind of ROUND_KINDS) {
-        match.roundFiles[kind] = importedRoundFile(kind);
-      }
-    });
+    if (options.preserveMatchState) {
+      this.store.updateMatch((match) => {
+        for (const kind of ROUND_KINDS) {
+          match.roundFiles[kind] = importedRoundFile(kind);
+        }
+      });
+    } else {
+      this.store.updateMatch((match) => {
+        match.matchName = matchName;
+        match.position = IMPORT_START_POSITION;
+        match.pausedTimerSeconds = 0;
+        match.players = Array.from({ length: PLAYER_COUNT }, (_, index) => ({
+          id: index + 1,
+          name: importedPlayers[index]?.name ?? match.players[index]?.name ?? '',
+          score: 0,
+          isReady: false,
+        }));
+        for (const kind of ROUND_KINDS) {
+          match.roundFiles[kind] = importedRoundFile(kind);
+        }
+      });
+    }
 
     this.store.round('kd').set(mapKdRound(bank.kd, resolveMedia));
     this.store.round('vcnv').set(mapVcnvRound(bank.vcnv, obstaclePieceFiles, resolveMedia));

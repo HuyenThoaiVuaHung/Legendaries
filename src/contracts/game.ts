@@ -247,6 +247,42 @@ export interface VideoStateUpdate {
   serverTime: number;
 }
 
+export interface SoundboardClip {
+  id: string;
+  name: string;
+  fileName: string;
+  url: string;
+  sizeBytes: number;
+  createdAt: number;
+}
+
+export interface SoundboardPlaybackState {
+  clipId: string | null;
+  url: string | null;
+  playing: boolean;
+  loop: boolean;
+  /** Normalized volume in [0, 1]. */
+  volume: number;
+  muted: boolean;
+  /** Server epoch ms when playback started; null when stopped. */
+  startedAt: number | null;
+}
+
+export type SoundboardControlAction = 'play' | 'stop' | 'loop' | 'volume' | 'mute';
+
+export interface SoundboardControlCommand {
+  action: SoundboardControlAction;
+  clipId?: string;
+  loop?: boolean;
+  /** Normalized [0..1] for 'volume', boolean for 'mute' or 'loop'. */
+  value?: number | boolean;
+}
+
+export interface SoundboardStateUpdate {
+  state: SoundboardPlaybackState;
+  serverTime: number;
+}
+
 /**
  * Ephemeral in-memory match state snapshotted for reconnecting, refreshing, or
  * late-joining clients. Sensitive fields (e.g. active question answers) are
@@ -265,6 +301,9 @@ export interface LiveStateSnapshot {
   timers: Record<TimerId, CountdownView>;
   activeLoopSfx: ActiveAudioState | null;
   activeTimedSfx: ActiveAudioState | null;
+  /** When true, players and viewers are held on the waiting screen regardless of match position. */
+  waitingScreenLocked: boolean;
+  soundboard: SoundboardPlaybackState;
   kd: {
     question: KdQuestion | null;
     previousAnswer: string | null;

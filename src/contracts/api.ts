@@ -56,6 +56,10 @@ export interface LegionImportResponse {
   mediaCounts: Partial<Record<RoundKind | 'misc', number>>;
 }
 
+export interface SyncFromBankResponse extends LegionImportResponse {
+  sourceBankItemId: string;
+}
+
 export interface ApiError {
   error: string;
 }
@@ -120,6 +124,8 @@ export interface RoomInfo {
   ownerAccountId: string;
   mediaBytes: number;
   mediaQuotaBytes: number;
+  /** Question bank set this room was created from or last synced with, if any. */
+  sourceBankItemId?: string;
   secrets?: RoomSecrets;
 }
 
@@ -232,13 +238,16 @@ export const API_PATHS = {
   matchPosition: '/api/match/position',
   matchPlayer: (index: number) => `/api/match/players/${index}`,
   round: (kind: RoundKind) => `/api/rounds/${kind}`,
-  media: (kind: RoundKind | 'misc') => `/api/media/${kind}`,
+  media: (kind: RoundKind | 'misc' | 'soundboard') => `/api/media/${kind}`,
   brand: (slot: BrandSlot) => `/api/brand/${slot}`,
   bank: '/api/bank',
   bankItem: (id: string) => `/api/bank/${id}`,
   saveToBank: '/api/rooms/current/save-to-bank',
+  syncFromBank: '/api/rooms/current/sync-from-bank',
+  soundboard: '/api/soundboard',
+  soundboardClip: (id: string) => `/api/soundboard/${encodeURIComponent(id)}`,
   brandAsset: (key: BrandAssetKey) => `/api/assets/${key}`,
-  mediaFile: (kind: RoundKind | 'misc', name: string) =>
+  mediaFile: (kind: RoundKind | 'misc' | 'soundboard', name: string) =>
     `/media/${kind}/${encodeURIComponent(name)}`,
   /** Admin uploads a single VCNV obstacle reveal piece to the protected store. */
   obstaclePieceUpload: '/api/media/obstacle-piece',
@@ -266,6 +275,6 @@ export const API_PATHS = {
   recoverAccount: '/api/accounts/recover',
   me: '/api/accounts/me',
   /** Public media of a created room; the default room uses `mediaFile`. */
-  roomMediaFile: (roomId: string, kind: RoundKind | 'misc', name: string) =>
+  roomMediaFile: (roomId: string, kind: RoundKind | 'misc' | 'soundboard', name: string) =>
     `/rooms/${roomId}/media/${kind}/${encodeURIComponent(name)}`,
 } as const;

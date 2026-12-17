@@ -8,6 +8,7 @@ import { RoundKind } from '../contracts/game';
 import { GameRules, loadGameRules, PLAYER_COUNT } from '../game.rules';
 import { LogFn, LogLevel } from '../logger';
 import { UiConfigStore } from '../services/ui-config.store';
+import { SoundboardStore } from '../services/soundboard.store';
 import { MediaStore } from '../services/media.store';
 import { SessionRecord, SessionStore } from '../services/session.store';
 import { MatchStore } from '../state/match.store';
@@ -65,9 +66,21 @@ export class RoomRegistry {
     private readonly log: LogFn,
   ) {
     const store = new MatchStore(config.matchDataPath, log);
+    const defaultDir = dirname(config.matchDataPath);
     this.rooms.set(
       DEFAULT_ROOM_ID,
-      new Room(DEFAULT_ROOM_ID, io, store, this.mediaStore(config.mediaDir), config.rules, new UiConfigStore(join(dirname(config.matchDataPath), 'ui.json'))),
+      new Room(
+        DEFAULT_ROOM_ID,
+        io,
+        store,
+        this.mediaStore(config.mediaDir),
+        config.rules,
+        new UiConfigStore(join(defaultDir, 'ui.json')),
+        new SoundboardStore(join(defaultDir, 'soundboard.json')),
+        undefined,
+        undefined,
+        config.mediaOrigin,
+      ),
     );
     this.restore();
     setInterval(() => {
@@ -261,7 +274,10 @@ export class RoomRegistry {
       this.mediaStore(join(dir, ROOM_MEDIA_DIR)),
       meta.rules,
       new UiConfigStore(join(dir, 'ui.json')),
+      new SoundboardStore(join(dir, 'soundboard.json')),
       meta,
+      undefined,
+      this.config.mediaOrigin,
     );
     this.rooms.set(id, room);
     this.idByCode.set(meta.code, id);
@@ -295,6 +311,7 @@ export class RoomRegistry {
             spectator: raw.secrets.spectator ?? typeable(MC_SECRET_LENGTH),
           },
           rules: loadGameRules(raw.rules as Partial<GameRules> | undefined),
+          ...(typeof raw.sourceBankItemId === 'string' ? { sourceBankItemId: raw.sourceBankItemId } : {}),
         };
         const room = this.open(entry.name, meta);
         this.saveMeta(room);

@@ -101,6 +101,10 @@ export function createMatchRoutes(deps: ApiDeps): Router {
       badRequest(res, `Invalid match position: ${String(position)}`);
       return;
     }
+    if (position === 'PNTS' && room.session.waitingScreenLocked) {
+      room.session.waitingScreenLocked = false;
+      room.channel.emit('waiting-screen-lock', false);
+    }
     const previous = room.store.getMatch().position;
     if (previous !== position) {
       room.session.activeLoopSfx = null;

@@ -241,6 +241,8 @@ export function buildLiveStateSnapshot(room: Room, role: Role): LiveStateSnapsho
     timers: timers.snapshot(),
     activeLoopSfx: session.activeLoopSfx ? { ...session.activeLoopSfx } : null,
     activeTimedSfx: activeTimedSfx ? { ...activeTimedSfx } : null,
+    waitingScreenLocked: session.waitingScreenLocked,
+    soundboard: { ...session.soundboard },
     kd: {
       question: session.kdCurrentQuestion
         ? privileged

@@ -2,6 +2,8 @@ import {
   ActiveAudioState,
   ChpQuestion,
   KdQuestion,
+  SoundboardControlCommand,
+  SoundboardPlaybackState,
   VdQuestion,
   VideoControlCommand,
   VideoPlaybackState,
@@ -22,6 +24,18 @@ function createVideoState(muted: boolean): VideoPlaybackState {
   };
 }
 
+function createSoundboardState(): SoundboardPlaybackState {
+  return {
+    clipId: null,
+    url: null,
+    playing: false,
+    loop: false,
+    volume: 1,
+    muted: false,
+    startedAt: null,
+  };
+}
+
 /**
  * Ephemeral per-match session state: everything that lives only while the
  * server runs and is never persisted. One instance per room.
@@ -33,6 +47,12 @@ export class GameSessionState {
   /** Active looping SFX (e.g. KD_60S) and timed countdown track (e.g. TT_30S). */
   activeLoopSfx: ActiveAudioState | null = null;
   activeTimedSfx: ActiveAudioState | null = null;
+
+  /** Holds players and viewers on the waiting screen while staff inspect rounds. */
+  waitingScreenLocked = false;
+
+  /** Active custom soundboard playback state for the room. */
+  soundboard: SoundboardPlaybackState = createSoundboardState();
 
   /** KD: player index currently holding the buzzer turn. */
   kdTurnPlayerIndex = NO_PLAYER;
@@ -134,6 +154,44 @@ export class GameSessionState {
         break;
     }
     return { ...v };
+  }
+
+  applySoundboardControl(
+    cmd: SoundboardControlCommand,
+    clipUrl?: string,
+    now = Date.now(),
+  ): SoundboardPlaybackState {
+    const s = this.soundboard;
+    switch (cmd.action) {
+      case 'play':
+        if (cmd.clipId && clipUrl) {
+          s.clipId = cmd.clipId;
+          s.url = clipUrl;
+          s.playing = true;
+          if (typeof cmd.loop === 'boolean') s.loop = cmd.loop;
+          s.startedAt = now;
+        }
+        break;
+      case 'stop':
+        s.clipId = null;
+        s.url = null;
+        s.playing = false;
+        s.startedAt = null;
+        break;
+      case 'loop':
+        s.loop = typeof cmd.value === 'boolean' ? cmd.value : !s.loop;
+        break;
+      case 'volume':
+        if (typeof cmd.value === 'number' && Number.isFinite(cmd.value)) {
+          s.volume = Math.min(1, Math.max(0, cmd.value));
+          if (s.volume > 0 && s.muted) s.muted = false;
+        }
+        break;
+      case 'mute':
+        s.muted = typeof cmd.value === 'boolean' ? cmd.value : !s.muted;
+        break;
+    }
+    return { ...s };
   }
 
   playerIndexOf(socketId: string): number {

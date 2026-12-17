@@ -1,4 +1,12 @@
-import { VideoControlAction, VideoControlCommand, VideoStateUpdate, VideoTarget } from '../contracts/game';
+import {
+  SoundboardControlAction,
+  SoundboardControlCommand,
+  SoundboardStateUpdate,
+  VideoControlAction,
+  VideoControlCommand,
+  VideoStateUpdate,
+  VideoTarget,
+} from '../contracts/game';
 import { buildLiveStateSnapshot, emitRoundUpdate } from '../services/round-view';
 import { clockRoundOf, TIMED_SFX_DURATIONS_MS } from '../time/clock.policies';
 import { HandlerContext, isAdmin, isStaff, safeOn } from './context';
@@ -15,6 +23,13 @@ const VIDEO_ACTIONS: readonly VideoControlAction[] = [
   'mute',
   'fullscreen',
 ];
+const SOUNDBOARD_ACTIONS: readonly SoundboardControlAction[] = [
+  'play',
+  'stop',
+  'loop',
+  'volume',
+  'mute',
+];
 
 /**
  * Match-wide realtime events that belong to no single round: starting the
@@ -29,10 +44,33 @@ export function registerCommonHandlers(ctx: HandlerContext): void {
 
   safeOn(ctx, 'beginMatch', () => {
     if (!isAdmin(ctx)) return;
+    if (session.waitingScreenLocked) {
+      session.waitingScreenLocked = false;
+      io.emit('waiting-screen-lock', false);
+    }
     store.updateMatch((match) => {
       match.position = 'KD';
     });
     socket.to(room.id).emit('beginMatch');
+  });
+
+  safeOn(ctx, 'set-waiting-screen-lock', (locked: unknown) => {
+    if (!isStaff(ctx)) return;
+    if (typeof locked !== 'boolean') return;
+    session.waitingScreenLocked = locked;
+    if (locked) {
+      session.activeLoopSfx = null;
+      session.activeTimedSfx = null;
+      const now = Date.now();
+      for (const target of VIDEO_TARGETS) {
+        if (session.videoOf(target).playing) {
+          const state = session.applyVideoControl(target, { target, action: 'pause' }, now);
+          const update: VideoStateUpdate = { target, state, serverTime: now };
+          io.emit('video-state', update);
+        }
+      }
+    }
+    io.emit('waiting-screen-lock', locked);
   });
 
   // Atomic: the server picks the real start instant, starts the clock, and
@@ -74,6 +112,7 @@ export function registerCommonHandlers(ctx: HandlerContext): void {
 
   safeOn(ctx, 'play-sfx', (sfx: unknown, loop?: unknown) => {
     if (!isStaff(ctx)) return;
+    if (session.waitingScreenLocked) return;
     if (typeof sfx !== 'string' || sfx.length === 0 || sfx.length > 100) return;
     const isLoop = loop === true;
     const timed = TIMED_SFX_DURATIONS_MS[sfx] !== undefined;
@@ -102,5 +141,23 @@ export function registerCommonHandlers(ctx: HandlerContext): void {
     const state = session.applyVideoControl(target, { target, action, value }, now);
     const update: VideoStateUpdate = { target, state, serverTime: now };
     io.emit('video-state', update);
+  });
+
+  safeOn(ctx, 'soundboard-control', (raw: unknown) => {
+    if (!isStaff(ctx)) return;
+    if (typeof raw !== 'object' || raw === null) return;
+    const { action, clipId, loop, value } = raw as Partial<SoundboardControlCommand>;
+    if (!action || !SOUNDBOARD_ACTIONS.includes(action)) return;
+    let clipUrl: string | undefined;
+    if (action === 'play') {
+      if (typeof clipId !== 'string' || clipId.length === 0) return;
+      const clip = room.soundboard.get(clipId);
+      if (!clip) return;
+      clipUrl = room.mediaUrl('soundboard', clip.fileName);
+    }
+    const now = Date.now();
+    const state = session.applySoundboardControl({ action, clipId, loop, value }, clipUrl, now);
+    const update: SoundboardStateUpdate = { state, serverTime: now };
+    io.emit('soundboard-state', update);
   });
 }
