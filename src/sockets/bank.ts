@@ -92,6 +92,8 @@ function sanitizePresenceState(raw: unknown): BankPresenceState | null {
   const field = optionalString(raw['field'], 64);
   if (field !== undefined) state.field = field;
   if (typeof raw['typing'] === 'boolean') state.typing = raw['typing'];
+  const following = optionalString(raw['following'], 64);
+  if (following !== undefined && UUID_PATTERN.test(following)) state.following = following;
 
   if (isRecord(raw['selection'])) {
     const anchor = raw['selection']['anchor'];

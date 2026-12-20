@@ -87,6 +87,8 @@ export interface BankPresenceState {
   selection?: BankTextSelection;
   /** True when the user recently typed. */
   typing?: boolean;
+  /** Tab ID this client is currently following (used to prevent follow cycles). */
+  following?: string;
 }
 
 export interface BankPresence extends BankPresenceState {
