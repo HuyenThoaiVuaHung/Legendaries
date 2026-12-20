@@ -109,6 +109,7 @@ export function createMatchRoutes(deps: ApiDeps): Router {
     if (previous !== position) {
       room.session.activeLoopSfx = null;
       room.session.activeTimedSfx = null;
+      room.vault.stopVideoSchedulers();
       const now = Date.now();
       room.channel.emit('video-state', {
         target: 'tt',
@@ -191,6 +192,11 @@ export function createMatchRoutes(deps: ApiDeps): Router {
     }
     const data = room.store.round(kind).set(payload);
     emitRoundUpdate(room, kind, data);
+    void room.vault.scheduleRebuild();
+    if (kind === 'vcnv' || kind === 'tt') {
+      room.vault.emitRevealedKeys();
+      if (kind === 'tt') room.vault.syncVideoScheduler('tt');
+    }
     res.json(data);
   });
 
@@ -248,6 +254,7 @@ export function createMatchRoutes(deps: ApiDeps): Router {
         const data = room.store.round(kind).set(rounds[kind]);
         emitRoundUpdate(room, kind, data);
       }
+      void room.vault.scheduleRebuild();
       res.json(rounds);
     } catch (err) {
       log(err, LogLevel.Error);
@@ -279,6 +286,8 @@ export function createMatchRoutes(deps: ApiDeps): Router {
           for (const kind of ROUND_KINDS) {
             emitRoundUpdate(room, kind, room.store.round(kind).get());
           }
+          room.vault.stopVideoSchedulers();
+          void room.vault.scheduleRebuild();
           res.json(result);
         } catch (importErr) {
           if (importErr instanceof QuotaError) {

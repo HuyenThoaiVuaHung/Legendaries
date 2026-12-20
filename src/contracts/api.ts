@@ -22,6 +22,8 @@ export interface LoginResponse {
   roleId: Role;
   /** Player index (0-based); present only when roleId is Role.Player. */
   index?: number;
+  /** Short-lived HMAC-signed ticket for staff media streaming (`?ticket=`). */
+  mediaTicket?: string;
 }
 
 export interface TokenPayload {
@@ -102,7 +104,7 @@ export type JoinLinkResponse = JoinRoomResponse;
 export interface RoomSettingsRequest { spectatorMode?: SpectatorMode; listed?: boolean; name?: string }
 export type RoomSettingsResponse = RoomSettingsRequest;
 export interface ServerInfo { multiRoom: boolean; version: string }
-export type SessionResponse = TokenPayload;
+export type SessionResponse = TokenPayload & { mediaTicket?: string };
 
 /** One entry of GET /api/rooms/public. */
 export interface PublicRoom {
@@ -139,6 +141,7 @@ export interface CreateRoomResponse {
   secrets: RoomSecrets;
   token: string;
   roleId: Role;
+  mediaTicket?: string;
 }
 
 export interface JoinRoomRequest {
@@ -211,6 +214,7 @@ export interface PublicUi {
   darkMode: boolean;
   palette: number;
   brand: Record<BrandSlot, string | null>;
+  players?: (string | null)[];
 }
 export interface BankItem {
   id: string;
@@ -235,6 +239,8 @@ export const API_PATHS = {
   config: '/api/config',
   match: '/api/match',
   matchLiveState: '/api/match/live-state',
+  preloadManifest: '/api/match/preload-manifest',
+  preloadAsset: (assetId: string) => `/api/match/preload/${encodeURIComponent(assetId)}`,
   matchPosition: '/api/match/position',
   matchPlayer: (index: number) => `/api/match/players/${index}`,
   round: (kind: RoundKind) => `/api/rounds/${kind}`,

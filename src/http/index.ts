@@ -47,9 +47,18 @@ export function createApiRouter(deps: ApiDeps): Router {
   router.use(['/api', '/media', '/rooms'], attachRoom(deps.auth, deps.rooms));
   router.get(API_PATHS.session, denyDefaultRoom(multiRoom), (req, res) => {
     const identity = deps.auth.verifyToken(bearerToken(req));
-    const result: { roleId: Role; index?: number; roomId?: string } = { roleId: identity?.roleId ?? Role.Viewer };
+    const result: { roleId: Role; index?: number; roomId?: string; mediaTicket?: string } = {
+      roleId: identity?.roleId ?? Role.Viewer,
+    };
     if (identity?.index !== undefined) result.index = identity.index;
     if (identity?.roomId !== undefined) result.roomId = identity.roomId;
+    if (identity && (identity.roleId === Role.Admin || identity.roleId === Role.Mc)) {
+      result.mediaTicket = deps.auth.signRoomMediaTicket(
+        identity.roomId ?? 'default',
+        identity.sessionId,
+        identity.roleId,
+      );
+    }
     res.json(result);
   });
   if (multiRoom) {

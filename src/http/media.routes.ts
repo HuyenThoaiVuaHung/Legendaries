@@ -24,7 +24,6 @@ import { RoundKind, ROUND_KINDS } from '../contracts/game';
 import { VCNV_PIECE_COUNT } from '../game.rules';
 import { Room } from '../rooms/room';
 import { DEFAULT_ROOM_ID } from '../rooms/room.registry';
-import { MediaStore } from '../services/media.store';
 import { safeMimeForFileName, validateMediaFile } from '../services/media-validation';
 import { publicConfig } from './config.routes';
 import { bearerToken, identityOf, param, requireAuth, roomOf } from './middleware';
@@ -33,6 +32,7 @@ import type { ApiDeps } from './index';
 /** Round kinds plus the catch-all bucket and per-room soundboard audio. */
 const MEDIA_KINDS: readonly string[] = [...ROUND_KINDS, 'misc', 'soundboard'];
 const UPLOAD_MEDIA_KINDS: readonly string[] = [...ROUND_KINDS, 'misc'];
+const ROUND_KIND_SET = new Set<string>(ROUND_KINDS);
 
 /** Fixed destinations keep overrides inside the recognised Legion brand set. */
 const BRAND_ASSET_PATHS: Readonly<Record<BrandAssetKey, string>> = {
@@ -275,27 +275,83 @@ export function createMediaRoutes(deps: ApiDeps): Router {
     res.sendFile(path);
   });
 
-  const serveMedia = (req: Request, res: Response, media: MediaStore): void => {
+  // ------------------------------------------------ Encrypted eager preload
+
+  router.get(API_PATHS.preloadManifest, anyRole, async (req, res) => {
+    const room = roomOf(req);
+    await room.vault.ensureReady();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(room.vault.getManifest());
+  });
+
+  router.get('/api/match/preload/:assetId', anyRole, (req, res) => {
+    const room = roomOf(req);
+    const bundle = room.vault.resolveEncryptedBundle(param(req, 'assetId'));
+    if (!bundle) {
+      const error: ApiError = { error: 'Preload asset not found' };
+      res.status(404).json(error);
+      return;
+    }
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.setHeader('Cache-Control', 'private, max-age=3600, immutable');
+    res.sendFile(bundle.path);
+  });
+
+  const isStaffMediaRequest = (req: Request, room: Room): boolean => {
+    const bearer = auth.verifyToken(bearerToken(req));
+    if (
+      bearer &&
+      (bearer.roleId === Role.Admin || bearer.roleId === Role.Mc) &&
+      (bearer.roomId ?? DEFAULT_ROOM_ID) === room.id
+    ) {
+      return true;
+    }
+    const rawTicket = req.query?.['ticket'];
+    if (typeof rawTicket === 'string' && rawTicket.length > 0) {
+      const verified = auth.verifyRoomMediaTicket(rawTicket, room.id);
+      if (verified && (verified.roleId === Role.Admin || verified.roleId === Role.Mc)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const serveMedia = (req: Request, res: Response, room: Room): void => {
+    const kind = param(req, 'kind');
+    const name = param(req, 'name');
     // Only the public kinds may be served here; the protected obstacle store
-    // is reachable exclusively through the reveal-gated route above.
-    if (!MEDIA_KINDS.includes(param(req, 'kind'))) {
+    // and encrypted vault are never reachable through this route.
+    if (!MEDIA_KINDS.includes(kind)) {
       const error: ApiError = { error: 'Media not found' };
       res.status(404).json(error);
       return;
     }
-    const path = media.resolve(param(req, 'kind'), param(req, 'name'));
+    const path = room.media.resolve(kind, name);
     const mime = path ? safeMimeForFileName(path) : null;
     if (path === undefined || mime === null) {
       const error: ApiError = { error: 'Media not found' };
       res.status(404).json(error);
       return;
     }
+    if (ROUND_KIND_SET.has(kind)) {
+      const staff = isStaffMediaRequest(req, room);
+      if (!staff && !room.vault.isRawRoundMediaAllowedForPublic(kind as RoundKind, name)) {
+        const error: ApiError = { error: 'Media not yet revealed' };
+        res.status(403).json(error);
+        return;
+      }
+      if (!staff) {
+        res.setHeader('Cache-Control', 'no-store');
+      }
+    }
     applySafeMediaHeaders(res, mime);
     res.sendFile(resolve(path));
   };
 
   router.get('/media/:kind/:name', (req, res) => {
-    serveMedia(req, res, deps.rooms.defaultRoom().media);
+    serveMedia(req, res, deps.rooms.defaultRoom());
   });
 
   router.get('/rooms/:roomId/media/:kind/:name', (req, res) => {
@@ -305,7 +361,7 @@ export function createMediaRoutes(deps: ApiDeps): Router {
       res.status(404).json(error);
       return;
     }
-    serveMedia(req, res, room.media);
+    serveMedia(req, res, room);
   });
 
   return router;

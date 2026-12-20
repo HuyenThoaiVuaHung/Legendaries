@@ -113,7 +113,11 @@ check('room B rules unchanged', (await call('/api/config', { token: B.token })).
 const form = () => { const f = new FormData(); f.append('file', new Blob([PNG], { type: 'image/png' }), 'room-test.png'); return f; };
 const up = await call('/api/media/tt', { token: A.token, method: 'POST', form: form() });
 check('room upload URL is room-scoped', up.status === 200 && up.body.url?.startsWith(`/rooms/${A.roomId}/media/tt/`), JSON.stringify(up.body));
-check('room media served at its URL', (await fetch(base + up.body.url)).status === 200);
+check('unrevealed room media denied without auth (403)', (await fetch(base + up.body.url)).status === 403);
+check('room media served to staff at its URL', (await fetch(base + up.body.url, { headers: { authorization: `Bearer ${A.token}` } })).status === 200);
+if (A.mediaTicket) {
+  check('room media served with staff ticket', (await fetch(`${base}${up.body.url}?ticket=${encodeURIComponent(A.mediaTicket)}`)).status === 200);
+}
 check('room media not served from default /media', (await fetch(`${base}/media/tt/${encodeURIComponent(up.body.fileName)}`)).status === 404);
 check('room media not served under another room', (await fetch(base + up.body.url.replace(A.roomId, B.roomId))).status === 404);
 const brand = await call('/api/assets/logo', { token: A.token, method: 'POST', form: form() });

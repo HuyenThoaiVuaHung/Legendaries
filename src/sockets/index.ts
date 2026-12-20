@@ -194,6 +194,9 @@ export function registerSockets(deps: SocketDeps): void {
     socket.once('disconnect', () => {
       releaseIpSlot();
       markPlayerDisconnected(ctx);
+      if (identity.roleId === Role.Viewer) {
+        room.vault.removeViewerPreload(socket.id);
+      }
     });
 
     for (const register of REGISTRARS) register(ctx);
@@ -203,18 +206,19 @@ export function registerSockets(deps: SocketDeps): void {
 }
 
 function markPlayerConnected(ctx: HandlerContext, index: number): void {
-  const { io, socket, store, session, log } = ctx;
+  const { io, room, socket, store, session, log } = ctx;
   session.playerSocketIds[index] = socket.id;
   const match = store.updateMatch((m) => {
     const player = m.players[index];
     if (player) player.isReady = true;
   });
   io.emit('update-match-data', match);
+  room.vault.markPlayerConnection(index, true);
   log(`Player ${match.players[index]?.name} connected at ${socket.id}`);
 }
 
 function markPlayerDisconnected(ctx: HandlerContext): void {
-  const { io, socket, store, session, log } = ctx;
+  const { io, room, socket, store, session, log } = ctx;
   const index = session.playerIndexOf(socket.id);
   if (index === NO_PLAYER) return;
   session.playerSocketIds[index] = '';
@@ -223,6 +227,7 @@ function markPlayerDisconnected(ctx: HandlerContext): void {
     if (player) player.isReady = false;
   });
   io.emit('update-match-data', match);
+  room.vault.markPlayerConnection(index, false);
   log(
     `Player ${match.players[index]?.name} disconnected at ${socket.id}`,
     LogLevel.Warn,

@@ -6,7 +6,8 @@
  */
 import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
-import { API_PATHS, LoginRequest, LoginResponse } from '../contracts/api';
+import { API_PATHS, LoginRequest, LoginResponse, Role } from '../contracts/api';
+import { DEFAULT_ROOM_ID } from '../rooms/room.registry';
 import type { ApiDeps } from './index';
 
 const MS_PER_SECOND = 1000;
@@ -27,14 +28,23 @@ export function createAuthRoutes(deps: ApiDeps): Router {
     const payload = auth.resolveRole(
       typeof body.secret === 'string' ? body.secret : undefined,
     );
+    const token = auth.issueToken(payload);
+    const verified = auth.verifyToken(token);
     const response: LoginResponse =
       payload.index === undefined
-        ? { token: auth.issueToken(payload), roleId: payload.roleId }
+        ? { token, roleId: payload.roleId }
         : {
-            token: auth.issueToken(payload),
+            token,
             roleId: payload.roleId,
             index: payload.index,
           };
+    if (verified && (payload.roleId === Role.Admin || payload.roleId === Role.Mc)) {
+      response.mediaTicket = auth.signRoomMediaTicket(
+        DEFAULT_ROOM_ID,
+        verified.sessionId,
+        payload.roleId,
+      );
+    }
     res.json(response);
   });
 

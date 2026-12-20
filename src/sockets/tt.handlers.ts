@@ -150,6 +150,8 @@ export function registerTtHandlers(ctx: HandlerContext): void {
       const updated = tt.update((d) => {
         d.activeQuestionIndex = resolvedIndex;
       });
+      room.vault.emitRevealedKeys();
+      room.vault.syncVideoScheduler('tt');
       emitRoundUpdate(room, 'tt', updated);
       room.staffChannel.emit('update-tangtoc-question', q);
       room.publicChannel.emit('update-tangtoc-question', sanitizeTtQuestion(q, updated.showAnswer));
@@ -159,6 +161,7 @@ export function registerTtHandlers(ctx: HandlerContext): void {
       });
       emitRoundUpdate(room, 'tt', cleared);
       io.emit('update-tangtoc-question', undefined);
+      room.vault.syncVideoScheduler('tt');
     }
   });
 
@@ -184,6 +187,7 @@ export function registerTtHandlers(ctx: HandlerContext): void {
     const now = Date.now();
     const state = ctx.session.applyVideoControl('tt', { target: 'tt', action: 'toggle' }, now);
     io.emit('video-state', { target: 'tt', state, serverTime: now });
+    room.vault.syncVideoScheduler('tt', now);
     io.emit('tangtoc-play-video');
   });
 }

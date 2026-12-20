@@ -82,6 +82,7 @@ export function registerVcnvHandlers(ctx: HandlerContext): void {
     if (isValidRowId(questionId, questions.length)) {
       ctx.session.vcnvCurrentQuestionId = questionId;
       const q = questions[questionId - 1];
+      room.vault.emitRevealedKeys();
       room.staffChannel.emit('update-vcnv-question', q);
       room.publicChannel.emit('update-vcnv-question', sanitizeVcnvQuestion(q));
     } else {
@@ -123,6 +124,7 @@ export function registerVcnvHandlers(ctx: HandlerContext): void {
     const data = vcnv.update((d) => {
       d.questions[questionId - 1].isOpen = true;
     });
+    room.vault.emitRevealedKeys();
     emitRoundUpdate(room, 'vcnv', data);
   });
 

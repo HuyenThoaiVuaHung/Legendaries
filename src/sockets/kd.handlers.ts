@@ -82,6 +82,7 @@ export function registerKdHandlers(ctx: HandlerContext): void {
     session.kdPreviousAnswer = session.kdCurrentQuestion?.answer || null;
     session.kdCurrentQuestion = question;
     session.kdTurnPlayerIndex = NO_PLAYER;
+    room.vault.emitRevealedKeys();
     socket.to(`${room.id}:staff`).emit('update-kd-question', question);
     socket.to(`${room.id}:public`).emit('update-kd-question', sanitizeKdQuestion(question));
     if (multiplayer) flow.beginQuestion();

@@ -44,8 +44,15 @@ const upload = await fetch(`${base}/api/media/tt`, {
 }).then((r) => r.json());
 check('image upload returns fileName+url', Boolean(upload.fileName && upload.url), JSON.stringify(upload));
 
-const served = await fetch(`${base}${upload.url}`);
-check('uploaded image served', served.status === 200 && served.headers.get('content-type')?.includes('image'));
+const unauthServed = await fetch(`${base}${upload.url}`);
+check('unrevealed uploaded image denied without staff auth (403)', unauthServed.status === 403, `status ${unauthServed.status}`);
+
+const served = await fetch(`${base}${upload.url}`, { headers: auth });
+check('uploaded image served to staff', served.status === 200 && served.headers.get('content-type')?.includes('image'));
+if (login.mediaTicket) {
+  const ticketServed = await fetch(`${base}${upload.url}?ticket=${encodeURIComponent(login.mediaTicket)}`);
+  check('uploaded image served with staff media ticket', ticketServed.status === 200);
+}
 
 // --- .legion import -------------------------------------------------------
 const editorData = {
@@ -114,8 +121,10 @@ check('vcnv has 5 rows and obstacle', vcnv.questions?.length === 5 && vcnv.obsta
 
 const predictableMedia = await fetch(`${base}/media/tt/tt1.png`);
 check('predictable original filename is not served (404)', predictableMedia.status === 404, `status ${predictableMedia.status}`);
-const importedMedia = await fetch(`${base}/media/tt/${encodeURIComponent(ttImg)}`);
-check('imported media served at randomized URL', importedMedia.status === 200);
+const unauthImported = await fetch(`${base}/media/tt/${encodeURIComponent(ttImg)}`);
+check('unrevealed imported media denied without staff auth (403)', unauthImported.status === 403, `status ${unauthImported.status}`);
+const importedMedia = await fetch(`${base}/media/tt/${encodeURIComponent(ttImg)}`, { headers: auth });
+check('imported media served to staff at randomized URL', importedMedia.status === 200);
 
 // --- .legion export -------------------------------------------------------
 const exported = await fetch(`${base}/api/match/export-legion`, { headers: auth });

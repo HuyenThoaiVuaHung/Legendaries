@@ -283,6 +283,98 @@ export interface SoundboardStateUpdate {
   serverTime: number;
 }
 
+// -------------------------------------------------- Encrypted preload & MSE fMP4
+
+export type PreloadAssetMode = 'whole' | 'fmp4';
+
+export interface PreloadFmp4Part {
+  offset: number;
+  length: number;
+  ivB64: string;
+}
+
+export interface PreloadFmp4Chunk extends PreloadFmp4Part {
+  index: number;
+  startSec: number;
+  endSec: number;
+}
+
+export interface PreloadWholeAsset {
+  assetId: string;
+  mode: 'whole';
+  mime: string;
+  sizeBytes: number;
+  ivB64: string;
+}
+
+export interface PreloadFmp4Asset {
+  assetId: string;
+  mode: 'fmp4';
+  mime: string;
+  sizeBytes: number;
+  durationSec: number;
+  init: PreloadFmp4Part;
+  chunks: PreloadFmp4Chunk[];
+}
+
+export type PreloadAssetEntry = PreloadWholeAsset | PreloadFmp4Asset;
+
+export interface PreloadManifest {
+  version: number;
+  /** True while the server is still packaging/transcoding media in the background. */
+  packaging: boolean;
+  totalBytes: number;
+  assets: PreloadAssetEntry[];
+}
+
+export interface MediaChunkKey {
+  index: number;
+  keyB64: string;
+}
+
+/**
+ * Released to public clients when a question/obstacle piece is revealed, or
+ * incrementally per chunk as an fMP4 video plays.
+ */
+export interface MediaKeyGrant {
+  kind: RoundKind | 'obstacle';
+  fileName: string;
+  assetId: string;
+  mode: PreloadAssetMode;
+  /** Present for mode === 'whole'. */
+  keyB64?: string;
+  /** Present for mode === 'fmp4' once the init segment is unlocked. */
+  initKeyB64?: string;
+  /** Present for mode === 'fmp4': newly unlocked or cumulative chunk keys. */
+  chunkKeys?: MediaChunkKey[];
+}
+
+export interface SeatPreloadReport {
+  manifestVersion: number;
+  loadedAssets: number;
+  totalAssets: number;
+  loadedBytes: number;
+  totalBytes: number;
+  ready: boolean;
+  failedAssets: number;
+}
+
+export interface SeatPreloadSummary extends SeatPreloadReport {
+  playerIndex: number;
+  connected: boolean;
+  updatedAt: number;
+}
+
+export interface RoomPreloadSummary {
+  manifestVersion: number;
+  packaging: boolean;
+  totalAssets: number;
+  totalBytes: number;
+  players: SeatPreloadSummary[];
+  viewersReady: number;
+  viewersTotal: number;
+}
+
 /**
  * Ephemeral in-memory match state snapshotted for reconnecting, refreshing, or
  * late-joining clients. Sensitive fields (e.g. active question answers) are
@@ -332,6 +424,10 @@ export interface LiveStateSnapshot {
     turnPlayerIndex: number;
     buzzerOpen: boolean;
   };
+  /** Currently unlocked media decryption keys for non-staff clients. */
+  mediaKeys?: MediaKeyGrant[];
+  /** Per-seat encrypted preload progress summary (staff only). */
+  preload?: RoomPreloadSummary;
 }
 
 // ------------------------------------------------------------------ Clocks

@@ -22,6 +22,8 @@ const LEGACY_ASSET_ROOTS = [
  * it — pieces are reachable only through the reveal-gated obstacle route.
  */
 const OBSTACLE_DIR = '_obstacle';
+/** Subdirectory for encrypted preload bundles; excluded from public routes and quota. */
+const VAULT_DIR = '_vault';
 
 /**
  * Owns all media files on disk. Uploads land in `<mediaDir>/<kind>/`;
@@ -46,6 +48,7 @@ export class MediaStore {
       if (!existsSync(dir)) return 0;
       let total = 0;
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (dir === this.mediaDir && entry.name === VAULT_DIR) continue;
         const path = join(dir, entry.name);
         if (entry.isDirectory()) total += sizeOf(path);
         else if (entry.isFile()) total += statSync(path).size;
@@ -133,6 +136,13 @@ export class MediaStore {
     if (!isSafePathSegment(name)) return undefined;
     const candidate = join(this.mediaDir, OBSTACLE_DIR, name);
     return existsSync(candidate) ? resolve(candidate) : undefined;
+  }
+
+  /** Directory for encrypted room preload bundles (never exposed on public /media). */
+  vaultDir(): string {
+    const dir = join(this.mediaDir, VAULT_DIR);
+    mkdirSync(dir, { recursive: true });
+    return resolve(dir);
   }
 
   /**

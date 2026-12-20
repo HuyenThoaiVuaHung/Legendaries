@@ -285,5 +285,8 @@ export function buildLiveStateSnapshot(room: Room, role: Role): LiveStateSnapsho
       turnPlayerIndex: session.chpTurnPlayerIndex,
       buzzerOpen: session.chpBuzzerOpen,
     },
+    ...(privileged
+      ? { preload: room.vault.getPreloadSummary() }
+      : { mediaKeys: room.vault.getRevealedKeyGrants(now) }),
   };
 }

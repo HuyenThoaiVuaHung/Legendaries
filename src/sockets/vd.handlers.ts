@@ -29,6 +29,7 @@ export function registerVdHandlers(ctx: HandlerContext): void {
     io.emit('video-state', { target: 'vd', state: resetVideo, serverTime: Date.now() });
     if (id === CLEAR_QUESTION_ID) {
       session.vdCurrentQuestion = undefined;
+      room.vault.syncVideoScheduler('vd');
       io.emit('update-vedich-question', undefined);
       if (vd.get().hopeStarActive) {
         const data = vd.update((d) => {
@@ -42,9 +43,12 @@ export function registerVdHandlers(ctx: HandlerContext): void {
     const q = data.questionPools[data.activePlayerIndex]?.[id];
     session.vdCurrentQuestion = q;
     if (!q) {
+      room.vault.syncVideoScheduler('vd');
       io.emit('update-vedich-question', undefined);
       return;
     }
+    room.vault.emitRevealedKeys();
+    room.vault.syncVideoScheduler('vd');
     room.staffChannel.emit('update-vedich-question', q);
     room.publicChannel.emit('update-vedich-question', sanitizeVdQuestion(q));
   });
@@ -142,6 +146,7 @@ export function registerVdHandlers(ctx: HandlerContext): void {
     const now = Date.now();
     const state = session.applyVideoControl('vd', { target: 'vd', action: 'toggle' }, now);
     io.emit('video-state', { target: 'vd', state, serverTime: now });
+    room.vault.syncVideoScheduler('vd', now);
     io.emit('vd-play-video');
   });
 

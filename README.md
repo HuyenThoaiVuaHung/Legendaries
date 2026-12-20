@@ -7,6 +7,7 @@ Self-hosted Node.js server for Legion. It serves the Angular client, REST API, S
 - Node **22.22.3**
 - npm
 - A built Legion client in `./Legion` for the hosted UI
+- Optional: `ffmpeg` on `PATH` to enable time-gated 2-second encrypted fMP4 video chunks via MSE (falls back cleanly to whole-file encrypted preload when absent)
 
 ## Run locally
 

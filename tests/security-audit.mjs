@@ -234,7 +234,9 @@ try {
   const validPngForm = new FormData();
   validPngForm.append('file', new Blob([PNG], { type: 'image/png' }), 'safe.png');
   const safeUp = await call('/api/media/tt', { token: roomA.token, method: 'POST', form: validPngForm });
-  const served = await fetch(base + safeUp.body.url);
+  const unauthServed = await fetch(base + safeUp.body.url);
+  check('unrevealed media blocked without auth (403)', unauthServed.status === 403, `status ${unauthServed.status}`);
+  const served = await fetch(base + safeUp.body.url, { headers: { authorization: `Bearer ${roomA.token}` } });
   check(
     'served media includes sandbox CSP, nosniff, and safe Content-Type',
     served.status === 200 &&

@@ -4,6 +4,7 @@ import { RoundKind } from '../contracts/game';
 import { GameRules } from '../game.rules';
 import { KdFlow } from '../services/kd-flow';
 import { LegionFileService } from '../services/legion-file.service';
+import { MatchMediaVault } from '../services/match-media-vault';
 import { MediaStore } from '../services/media.store';
 import { SoundboardStore } from '../services/soundboard.store';
 import { UiConfigStore } from '../services/ui-config.store';
@@ -47,6 +48,7 @@ export class Room {
   readonly timers: RoomTimers;
   readonly kdFlow: KdFlow;
   readonly legionFiles: LegionFileService;
+  readonly vault: MatchMediaVault;
 
   constructor(
     readonly id: string,
@@ -68,6 +70,7 @@ export class Room {
     this.kdFlow = new KdFlow(this.channel, store, this.session, this.timers, rules, time, this.staffChannel, this.publicChannel);
     this.timers.restorePaused();
     this.legionFiles = new LegionFileService(store, media, ui);
+    this.vault = new MatchMediaVault(store, media, this.session, this.publicChannel, this.staffChannel);
   }
 
   /** Record activity for a created room. */
@@ -98,5 +101,6 @@ export class Room {
   /** Stop every timer the room owns, silently; used when closing it. */
   dispose(): void {
     this.timers.dispose();
+    this.vault.dispose();
   }
 }

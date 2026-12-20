@@ -1,4 +1,6 @@
+import { Role } from '../contracts/api';
 import {
+  SeatPreloadReport,
   SoundboardControlAction,
   SoundboardControlCommand,
   SoundboardStateUpdate,
@@ -67,6 +69,7 @@ export function registerCommonHandlers(ctx: HandlerContext): void {
           const state = session.applyVideoControl(target, { target, action: 'pause' }, now);
           const update: VideoStateUpdate = { target, state, serverTime: now };
           io.emit('video-state', update);
+          room.vault.syncVideoScheduler(target, now);
         }
       }
     }
@@ -141,6 +144,39 @@ export function registerCommonHandlers(ctx: HandlerContext): void {
     const state = session.applyVideoControl(target, { target, action, value }, now);
     const update: VideoStateUpdate = { target, state, serverTime: now };
     io.emit('video-state', update);
+    room.vault.syncVideoScheduler(target, now);
+  });
+
+  safeOn(ctx, 'media-preload-status', (raw: unknown) => {
+    if (typeof raw !== 'object' || raw === null) return;
+    const body = raw as Partial<SeatPreloadReport>;
+    const nonNegInt = (v: unknown): v is number =>
+      typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 1_000_000_000;
+    if (
+      !nonNegInt(body.manifestVersion) ||
+      !nonNegInt(body.loadedAssets) ||
+      !nonNegInt(body.totalAssets) ||
+      !nonNegInt(body.loadedBytes) ||
+      !nonNegInt(body.totalBytes) ||
+      !nonNegInt(body.failedAssets) ||
+      typeof body.ready !== 'boolean'
+    ) {
+      return;
+    }
+    const report: SeatPreloadReport = {
+      manifestVersion: body.manifestVersion,
+      loadedAssets: Math.min(body.loadedAssets, body.totalAssets),
+      totalAssets: body.totalAssets,
+      loadedBytes: Math.min(body.loadedBytes, body.totalBytes),
+      totalBytes: body.totalBytes,
+      ready: body.ready,
+      failedAssets: body.failedAssets,
+    };
+    if (identity.roleId === Role.Player && identity.index !== undefined) {
+      room.vault.reportPlayerPreload(identity.index, report);
+    } else if (identity.roleId === Role.Viewer) {
+      room.vault.reportViewerPreload(socket.id, report);
+    }
   });
 
   safeOn(ctx, 'soundboard-control', (raw: unknown) => {

@@ -153,6 +153,7 @@ export function createRoomRoutes(deps: ApiDeps, accounts: AccountStore, bank: Qu
         room.store.round('vcnv').update((vcnv) => {
           vcnv.obstacle.value = room.rules.obstacleValueByRevealedCount[0] ?? vcnv.obstacle.value;
         });
+        void room.vault.scheduleRebuild();
       } catch (err) {
         rooms.remove(room.id);
         if (err instanceof QuotaError) {
@@ -167,13 +168,18 @@ export function createRoomRoutes(deps: ApiDeps, accounts: AccountStore, bank: Qu
         return;
       }
     }
+    const adminToken = auth.issueToken({ roleId: Role.Admin, roomId: room.id, accountId });
+    const verified = auth.verifyToken(adminToken);
     const response: CreateRoomResponse = {
       roomId: room.id,
       code: room.meta.code,
       ownerAccountId: accountId,
       secrets: room.meta.secrets,
-      token: auth.issueToken({ roleId: Role.Admin, roomId: room.id, accountId }),
+      token: adminToken,
       roleId: Role.Admin,
+      ...(verified
+        ? { mediaTicket: auth.signRoomMediaTicket(room.id, verified.sessionId, Role.Admin) }
+        : {}),
     };
     res.status(201).json(response);
   });
@@ -209,10 +215,15 @@ export function createRoomRoutes(deps: ApiDeps, accounts: AccountStore, bank: Qu
       fail(res, 404, 'No such room');
       return;
     }
+    const enterToken = auth.issueToken({ roleId: Role.Admin, roomId: room.id, accountId });
+    const verified = auth.verifyToken(enterToken);
     const response: JoinRoomResponse = {
-      token: auth.issueToken({ roleId: Role.Admin, roomId: room.id, accountId }),
+      token: enterToken,
       roleId: Role.Admin,
       roomId: room.id,
+      ...(verified
+        ? { mediaTicket: auth.signRoomMediaTicket(room.id, verified.sessionId, Role.Admin) }
+        : {}),
     };
     res.json(response);
   });
@@ -262,12 +273,17 @@ export function createRoomRoutes(deps: ApiDeps, accounts: AccountStore, bank: Qu
       payload = { roleId: Role.Player, index: seat, roomId: room.id };
     }
 
+    const joinToken = auth.issueToken(payload);
+    const verified = auth.verifyToken(joinToken);
     const response: JoinRoomResponse = {
-      token: auth.issueToken(payload),
+      token: joinToken,
       roleId: payload.roleId,
       roomId: room.id,
     };
     if (payload.index !== undefined) response.index = payload.index;
+    if (verified && (payload.roleId === Role.Admin || payload.roleId === Role.Mc)) {
+      response.mediaTicket = auth.signRoomMediaTicket(room.id, verified.sessionId, payload.roleId);
+    }
     res.json(response);
   });
 
@@ -298,12 +314,16 @@ export function createRoomRoutes(deps: ApiDeps, accounts: AccountStore, bank: Qu
       payload.index = link.playerIndex;
     }
     const tokenOut = auth.issueToken({ ...payload, linkId: link.id });
+    const verified = auth.verifyToken(tokenOut);
     if (link.singleUse) {
       link.usedAt = Date.now();
       rooms.saveMeta(room);
     }
     const response: JoinRoomResponse = { token: tokenOut, roleId, roomId: room.id };
     if (payload.index !== undefined) response.index = payload.index;
+    if (verified && roleId === Role.Mc) {
+      response.mediaTicket = auth.signRoomMediaTicket(room.id, verified.sessionId, roleId);
+    }
     res.json(response);
   });
 
@@ -445,6 +465,8 @@ export function createRoomRoutes(deps: ApiDeps, accounts: AccountStore, bank: Qu
       room.session.chpCurrentQuestion = null;
       room.meta.sourceBankItemId = targetId;
       rooms.saveMeta(room);
+      room.vault.stopVideoSchedulers();
+      void room.vault.scheduleRebuild();
 
       room.channel.emit('update-config', publicConfig(room, config));
       room.channel.emit(MATCH_UPDATE_EVENT, room.store.getMatch());
