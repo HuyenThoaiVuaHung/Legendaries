@@ -239,6 +239,11 @@ export function registerBankSockets(deps: ApiDeps, bank: QuestionBankStore, hub:
       socket.data.colorIndex = collabColorIndex(account.id);
       socket.data.setId = id;
       socket.data.tabId = tabId;
+      const rawRoute: unknown = socket.handshake.auth?.route;
+      socket.data.initialRoute =
+        typeof rawRoute === 'string' && VALID_SECTIONS.has(rawRoute)
+          ? (rawRoute as CollabSection)
+          : 'general';
       next();
     } catch (error) { next(error instanceof Error ? error : new Error('Cannot join set')); }
   });
@@ -251,6 +256,7 @@ export function registerBankSockets(deps: ApiDeps, bank: QuestionBankStore, hub:
     const tabId = String(socket.data.tabId);
     const colorIndex = Number(socket.data.colorIndex);
     const access = socket.data.access as BankAccess;
+    const initialRoute = (socket.data.initialRoute as CollabSection | undefined) ?? 'general';
 
     // Evict any stale/duplicate socket for the exact same (setId, accountId, tabId)
     let evictedDuplicate = false;
@@ -289,7 +295,7 @@ export function registerBankSockets(deps: ApiDeps, bank: QuestionBankStore, hub:
       access,
       tabId,
       colorIndex,
-      route: 'general',
+      route: initialRoute,
       lastActiveAt: Date.now(),
     };
     socket.data.presence = initialPresence;
@@ -301,7 +307,7 @@ export function registerBankSockets(deps: ApiDeps, bank: QuestionBankStore, hub:
         id: randomUUID(),
         kind: 'join',
         summary: 'đã tham gia',
-        route: 'general',
+        route: initialRoute,
         accountId,
         username,
         colorIndex,
