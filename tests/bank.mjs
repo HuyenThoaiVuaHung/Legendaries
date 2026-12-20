@@ -74,6 +74,7 @@ async function connectCollab(account, setId, tabId = randomUUID(), existingDoc =
     socket,
     doc,
     tabId,
+    epoch: undefined,
     initialActivities: [],
     latestPresence: [],
     lastError: null,
@@ -97,26 +98,29 @@ async function connectCollab(account, setId, tabId = randomUUID(), existingDoc =
       gotInit = true;
       checkDone();
     });
-    socket.on('yjs:sync-step1', (rawSv) => {
-      const serverSv = toU8(rawSv);
+    socket.on('yjs:sync-step1', (payload) => {
+      const serverEpoch = typeof payload?.epoch === 'number' ? payload.epoch : undefined;
+      if (serverEpoch !== undefined) client.epoch = serverEpoch;
+      const serverSv = toU8(payload?.sv ?? payload);
       const localDiff = Y.encodeStateAsUpdate(doc, serverSv);
       if (localDiff.byteLength > 2) {
         pushedLocal = new Promise((resAck, rejAck) => {
-          socket.emit('yjs:update', localDiff, (ack) => {
+          socket.emit('yjs:sync-step2', { epoch: client.epoch, update: localDiff }, (ack) => {
             if (ack?.ok) resAck();
             else rejAck(new Error(`Reconnect merge failed: ${ack?.error}`));
           });
         });
       }
-      socket.emit('yjs:sync-step1', Y.encodeStateVector(doc));
+      socket.emit('yjs:sync-step1', { epoch: client.epoch, sv: Y.encodeStateVector(doc) });
     });
-    socket.once('yjs:sync-step2', (rawUpdate) => {
-      Y.applyUpdate(doc, toU8(rawUpdate), 'remote');
+    socket.once('yjs:sync-step2', (payload) => {
+      if (typeof payload?.epoch === 'number') client.epoch = payload.epoch;
+      Y.applyUpdate(doc, toU8(payload?.update ?? payload), 'remote');
       gotStep2 = true;
       checkDone();
     });
     socket.on('yjs:update', (rawUpdate) => {
-      Y.applyUpdate(doc, toU8(rawUpdate), 'remote');
+      Y.applyUpdate(doc, toU8(rawUpdate?.update ?? rawUpdate), 'remote');
     });
     socket.once('connect_error', (err) => {
       clearTimeout(timer);
@@ -252,7 +256,15 @@ try {
   const ttErrEvent = waitForEvent(ownerClient.socket, 'yjs:error');
   const ttReject = await sendUpdate(ownerClient.socket, invalidTtUpdate);
   assert.equal(ttReject.ok, false);
+  assert.equal(ttReject.code, 'rejected');
+  assert.equal(typeof ttReject.reset?.epoch, 'number');
+  assert.ok(ttReject.reset?.state);
   assert.equal(await ttErrEvent, 'Question pool is full');
+  // Applying reset state keeps doc un-poisoned for subsequent valid edits
+  const recoveredDoc = new Y.Doc();
+  Y.applyUpdate(recoveredDoc, toU8(ttReject.reset.state), 'remote');
+  assert.equal(recoveredDoc.getMap('pools').get('tt').length, 6);
+  recoveredDoc.destroy();
   scratch7.destroy();
 
   // Remove the 2 extra TT questions
@@ -310,7 +322,9 @@ try {
   const viewerErr = waitForEvent(viewerClient.socket, 'yjs:error');
   const viewerAck = await sendUpdate(viewerClient.socket, viewerUpdate);
   assert.equal(viewerAck.ok, false);
+  assert.equal(viewerAck.code, 'denied');
   assert.equal(viewerAck.error, 'View-only access');
+  assert.ok(viewerAck.reset?.state);
   assert.equal(await viewerErr, 'View-only access');
   viewerScratch.destroy();
   assert.equal((await bank(owner)).questions.find((q) => q.id === firstId)?.question, '[Owner] Hello [Editor]');
@@ -627,16 +641,30 @@ try {
     signal: AbortSignal.timeout(5000),
   });
   assert.equal(replacedRes.status, 200);
-  const rawResetState = await resetPromise;
+  const resetPayload = await resetPromise;
+  assert.equal(typeof resetPayload?.epoch, 'number');
+  assert.ok(resetPayload.epoch > importedClient.epoch, 'yjs:reset must increment epoch');
+  const staleScratch = new Y.Doc();
+  Y.applyUpdate(staleScratch, Y.encodeStateAsUpdate(importedClient.doc));
+  const staleUpdate = captureUpdate(staleScratch, () => {
+    staleScratch.getMap('settings').get('matchName').insert(0, 'Stale ');
+  });
+  const staleAck = await sendUpdate(importedClient.socket, { epoch: importedClient.epoch, update: staleUpdate });
+  assert.equal(staleAck.ok, false);
+  assert.equal(staleAck.code, 'stale-epoch');
+  assert.equal(staleAck.reset?.epoch, resetPayload.epoch);
+  assert.ok(staleAck.reset?.state);
+  staleScratch.destroy();
+
   const resetDoc = new Y.Doc();
-  Y.applyUpdate(resetDoc, toU8(rawResetState), 'remote');
+  Y.applyUpdate(resetDoc, toU8(resetPayload.state), 'remote');
   assert.equal(resetDoc.getMap('settings').get('matchVersion'), 25);
   assert.ok(resetDoc.getMap('pools').get('chp').length >= 2);
   resetDoc.destroy();
   importedClient.socket.disconnect();
 
   await request(`/api/bank/${imported.id}`, 204, { token: owner.token, method: 'DELETE' });
-  console.log('PASS bank .legion export, import, and replace emitting yjs:reset');
+  console.log('PASS bank .legion export, import, and replace emitting yjs:reset with epoch guard');
 
   // 13. KD singleplayer import preservation
   const kdImport = await request('/api/bank', 201, {
@@ -681,7 +709,48 @@ try {
   await request(`/api/bank/${kdImport.id}`, 204, { token: owner.token, method: 'DELETE' });
   console.log('PASS bank import preserves KD singleplayer when empty o23Questions is present');
 
-  // 14. Orphan bank media pruning (grace period + disk cleanup + quota reclaim via saveMaterializedDoc & releaseIfUnused)
+  // 14. Presence coalescing + activity:push throttling
+  const burstObserver = await connectCollab(viewer, set.id);
+  const burstCountBefore = [];
+  const onBurstPresence = (peers) => burstCountBefore.push(peers);
+  burstObserver.socket.on('presence', onBurstPresence);
+  for (let i = 0; i < 25; i++) {
+    ownerClient.socket.emit('presence:update', {
+      route: 'chp',
+      subTab: 'list',
+      anchorId: firstId,
+      field: `burst-${i}`,
+      typing: true,
+    });
+  }
+  await new Promise((r) => setTimeout(r, 150));
+  burstObserver.socket.off('presence', onBurstPresence);
+  assert.ok(burstCountBefore.length <= 4, `Expected coalesced presence updates, got ${burstCountBefore.length}`);
+  assert.ok(
+    burstCountBefore.at(-1)?.some((p) => p.field === 'burst-24'),
+    'Latest coalesced presence field must arrive',
+  );
+
+  const spamEvents = [];
+  const onSpamActivity = (ev) => {
+    if (ev.summary?.startsWith('Spam ')) spamEvents.push(ev);
+  };
+  burstObserver.socket.on('activity:event', onSpamActivity);
+  for (let i = 0; i < 15; i++) {
+    ownerClient.socket.emit('activity:push', {
+      kind: 'add',
+      summary: `Spam ${i}`,
+      route: 'chp',
+      anchorId: `spam-${i}`,
+    });
+  }
+  await new Promise((r) => setTimeout(r, 150));
+  burstObserver.socket.off('activity:event', onSpamActivity);
+  burstObserver.socket.disconnect();
+  assert.ok(spamEvents.length <= 5, `Expected activity:push throttled to <= 5/s, got ${spamEvents.length}`);
+  console.log('PASS presence:update burst coalescing and activity:push throttling');
+
+  // 15. Orphan bank media pruning, immediate hydration persist, and flushAll
   const pruneDir = mkdtempSync(join(tmpdir(), 'legendary-bank-prune-'));
   let pruneStore;
   try {
@@ -690,6 +759,7 @@ try {
     const pruneHub = new BankDocHub(pruneStore);
     const pruneAccountId = 'prune-owner';
     const createdSet = pruneStore.create(pruneAccountId, 'Prune Set');
+    assert.equal(pruneStore.loadYjsState(createdSet.id), null, 'Fresh SQL set starts with NULL yjs_state');
     const usageBefore = pruneStore.usage(pruneAccountId);
 
     const oldImg = pruneStore.uploadMedia(createdSet.id, pruneAccountId, 'misc', 'image/png', png);
@@ -697,8 +767,23 @@ try {
     assert.equal(pruneStore.usage(pruneAccountId), usageBefore + png.length * 2);
 
     const liveDoc = pruneHub.getOrLoad(createdSet.id);
+    const persistedHydratedState = pruneStore.loadYjsState(createdSet.id);
+    assert.ok(persistedHydratedState && persistedHydratedState.byteLength > 0, 'Hydrated NULL yjs_state must persist immediately');
     const clientDoc = new Y.Doc();
     Y.applyUpdate(clientDoc, Y.encodeStateAsUpdate(liveDoc));
+    // Simulate reload without any client edit: state vector must stay identical (no random clientID churn)
+    const reloadDoc = new Y.Doc();
+    Y.applyUpdate(reloadDoc, persistedHydratedState);
+    assert.deepEqual(Y.encodeStateVector(reloadDoc), Y.encodeStateVector(liveDoc));
+    reloadDoc.destroy();
+
+    // flushAll persists continuous edits immediately
+    const flushUpdate = captureUpdate(clientDoc, () => {
+      clientDoc.getMap('settings').get('matchName').insert(0, 'Flushed ');
+    });
+    assert.equal(pruneHub.applyClientUpdate(createdSet.id, pruneAccountId, flushUpdate).ok, true);
+    pruneHub.flushAll();
+    assert.ok(pruneStore.loadMaterialized(createdSet.id).settings.matchName.startsWith('Flushed '));
 
     // Reference oldImg as logo and playerImg as playerImages[0]
     const refUpdate = captureUpdate(clientDoc, () => {

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs';
 import { dirname } from 'path';
 import {
   MatchState,
@@ -31,9 +31,20 @@ export interface RoundStore<K extends RoundKind> {
  * replacing the old readFileSync-per-event pattern. Legacy-shaped files are
  * migrated to the canonical contracts on load via legacy.adapter.
  */
+const SAVE_DEBOUNCE_MS = 250;
+const SAVE_MAX_WAIT_MS = 1000;
+
+interface PendingSave {
+  timer: NodeJS.Timeout | null;
+  maxTimer: NodeJS.Timeout | null;
+  path: string;
+  read: () => unknown;
+}
+
 export class MatchStore {
   private match: MatchState;
   private readonly rounds: { [K in RoundKind]: RoundDataMap[K] };
+  private readonly pendingSaves = new Map<string, PendingSave>();
 
   constructor(
     private readonly matchFilePath: string,
@@ -65,9 +76,29 @@ export class MatchStore {
 
   setMatch(match: MatchState): MatchState {
     this.match = match;
-    this.persistMatch();
+    this.saveNow('match');
     for (const kind of ROUND_KINDS) this.reloadRound(kind);
     return this.match;
+  }
+
+  /** Flush all pending debounced writes to disk immediately. */
+  flush(): void {
+    for (const key of [...this.pendingSaves.keys()]) {
+      this.flushKey(key);
+    }
+  }
+
+  /** Write match and all round files atomically right now. */
+  saveNow(target?: 'match' | RoundKind): void {
+    if (target === 'match' || target === undefined) {
+      this.clearKey('match');
+      this.writeJson(this.matchFilePath, this.match);
+    }
+    const kinds = target === undefined ? ROUND_KINDS : target === 'match' ? [] : [target];
+    for (const kind of kinds) {
+      this.clearKey(kind);
+      this.writeJson(this.roundPath(kind), this.rounds[kind]);
+    }
   }
 
   private reloadRound<K extends RoundKind>(kind: K): void {
@@ -132,15 +163,58 @@ export class MatchStore {
   }
 
   private persistMatch(): void {
-    this.writeJson(this.matchFilePath, this.match);
+    this.scheduleSave('match', this.matchFilePath, () => this.match);
   }
 
   private persistRound(kind: RoundKind): void {
-    this.writeJson(this.roundPath(kind), this.rounds[kind]);
+    this.scheduleSave(kind, this.roundPath(kind), () => this.rounds[kind]);
+  }
+
+  private scheduleSave(key: string, path: string, read: () => unknown): void {
+    let entry = this.pendingSaves.get(key);
+    if (!entry) {
+      entry = { timer: null, maxTimer: null, path, read };
+      this.pendingSaves.set(key, entry);
+    } else {
+      entry.path = path;
+      entry.read = read;
+    }
+    if (entry.timer) clearTimeout(entry.timer);
+    entry.timer = setTimeout(() => {
+      this.flushKey(key);
+    }, SAVE_DEBOUNCE_MS);
+    entry.timer.unref();
+    if (!entry.maxTimer) {
+      entry.maxTimer = setTimeout(() => {
+        this.flushKey(key);
+      }, SAVE_MAX_WAIT_MS);
+      entry.maxTimer.unref();
+    }
+  }
+
+  private clearKey(key: string): void {
+    const entry = this.pendingSaves.get(key);
+    if (!entry) return;
+    if (entry.timer) clearTimeout(entry.timer);
+    if (entry.maxTimer) clearTimeout(entry.maxTimer);
+    this.pendingSaves.delete(key);
+  }
+
+  private flushKey(key: string): void {
+    const entry = this.pendingSaves.get(key);
+    if (!entry) return;
+    this.clearKey(key);
+    try {
+      this.writeJson(entry.path, entry.read());
+    } catch (err) {
+      this.log(`Failed to persist ${key} to ${entry.path}: ${String(err)}`, LogLevel.Error);
+    }
   }
 
   private writeJson(path: string, value: unknown): void {
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, JSON.stringify(value, null, 2));
+    const tmp = `${path}.tmp`;
+    writeFileSync(tmp, JSON.stringify(value, null, 2));
+    renameSync(tmp, path);
   }
 }

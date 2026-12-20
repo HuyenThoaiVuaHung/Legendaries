@@ -8,6 +8,7 @@ import {
   BankPresence,
   BankPresenceState,
   BankTextSelection,
+  BankYjsUpdateAck,
   COLLAB_SECTIONS,
   CollabSection,
   collabColorIndex,
@@ -19,6 +20,47 @@ import type { ApiDeps } from '../http';
 const VALID_SECTIONS = new Set<string>(COLLAB_SECTIONS);
 const VALID_ACTIVITY_KINDS = new Set<string>(['join', 'edit', 'add', 'delete', 'reorder', 'media', 'settings', 'replace']);
 const MAX_STATE_VECTOR_BYTES = 64 * 1024;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PRESENCE_COALESCE_MS = 50;
+const TYPING_EXPIRY_MS = 3000;
+const TYPING_SWEEP_MS = 1500;
+
+function createRateLimiter(maxEvents: number, windowMs: number): () => boolean {
+  const timestamps: number[] = [];
+  return () => {
+    const now = Date.now();
+    while (timestamps.length > 0 && now - timestamps[0] >= windowMs) {
+      timestamps.shift();
+    }
+    if (timestamps.length >= maxEvents) return false;
+    timestamps.push(now);
+    return true;
+  };
+}
+
+function parseSyncStep1(raw: unknown): { epoch?: number; sv: Uint8Array } | null {
+  const direct = toUint8Array(raw);
+  if (direct) return { sv: direct };
+  if (isRecord(raw)) {
+    const sv = toUint8Array(raw['sv']);
+    if (!sv) return null;
+    const epoch = typeof raw['epoch'] === 'number' && Number.isFinite(raw['epoch']) ? raw['epoch'] : undefined;
+    return epoch !== undefined ? { epoch, sv } : { sv };
+  }
+  return null;
+}
+
+function parseUpdatePayload(raw: unknown): { epoch?: number; update: Uint8Array } | null {
+  const direct = toUint8Array(raw);
+  if (direct) return { update: direct };
+  if (isRecord(raw)) {
+    const update = toUint8Array(raw['update']);
+    if (!update) return null;
+    const epoch = typeof raw['epoch'] === 'number' && Number.isFinite(raw['epoch']) ? raw['epoch'] : undefined;
+    return epoch !== undefined ? { epoch, update } : { update };
+  }
+  return null;
+}
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -88,18 +130,59 @@ function sanitizeActivityInput(raw: unknown): BankActivityInput | null {
 export function registerBankSockets(deps: ApiDeps, bank: QuestionBankStore, hub: BankDocHub): void {
   const ns = deps.io.of('/bank');
   const counts = new Map<string, number>();
+  const presenceTimers = new Map<string, NodeJS.Timeout>();
 
   const presence = (id: string, excludeSocketId?: string): void => {
+    const existingTimer = presenceTimers.get(id);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      presenceTimers.delete(id);
+    }
+    const now = Date.now();
     const peers: BankPresence[] = [...ns.sockets.values()]
       .filter((s) => s.id !== excludeSocketId && s.data.setId === id && s.connected && s.data.presence)
-      .map((s) => s.data.presence as BankPresence);
+      .map((s) => {
+        const p = s.data.presence as BankPresence;
+        if (p.typing && now - p.lastActiveAt > TYPING_EXPIRY_MS) {
+          p.typing = false;
+        }
+        return p;
+      });
     ns.to(id).emit('presence', peers);
+  };
+
+  const schedulePresence = (id: string): void => {
+    if (presenceTimers.has(id)) return;
+    const timer = setTimeout(() => {
+      presenceTimers.delete(id);
+      presence(id);
+    }, PRESENCE_COALESCE_MS);
+    timer.unref();
+    presenceTimers.set(id, timer);
+  };
+
+  const typingSweep = setInterval(() => {
+    const now = Date.now();
+    const expiredRooms = new Set<string>();
+    for (const socket of ns.sockets.values()) {
+      const p = socket.data.presence as BankPresence | undefined;
+      if (socket.connected && p?.typing && now - p.lastActiveAt > TYPING_EXPIRY_MS) {
+        p.typing = false;
+        if (typeof socket.data.setId === 'string') expiredRooms.add(socket.data.setId);
+      }
+    }
+    for (const roomId of expiredRooms) schedulePresence(roomId);
+  }, TYPING_SWEEP_MS);
+  typingSweep.unref();
+
+  hub.onFlushError = (id, err) => {
+    ns.to(id).emit('yjs:error', err instanceof Error ? err.message : 'Lỗi lưu dữ liệu máy chủ.');
   };
 
   bank.beforeRead = (id) => hub.flush(id);
   bank.onDocReset = (id) => {
-    const state = hub.reset(id);
-    if (state) ns.to(id).emit('yjs:reset', state);
+    const reset = hub.reset(id);
+    if (reset) ns.to(id).emit('yjs:reset', reset);
   };
 
   deps.auth.sessions.onRevoke((revoked) => {
@@ -137,7 +220,7 @@ export function registerBankSockets(deps: ApiDeps, bank: QuestionBankStore, hub:
       const token: unknown = socket.handshake.auth?.token;
       const id: unknown = socket.handshake.auth?.setId;
       const tabId: unknown = socket.handshake.auth?.tabId;
-      if (typeof token !== 'string' || typeof id !== 'string' || typeof tabId !== 'string' || !/^[0-9a-f-]{36}$/i.test(tabId)) {
+      if (typeof token !== 'string' || typeof id !== 'string' || typeof tabId !== 'string' || !UUID_PATTERN.test(tabId)) {
         throw new Error('Sign in to collaborate');
       }
       const identity = deps.auth.verifyAccount(token);
@@ -145,7 +228,10 @@ export function registerBankSockets(deps: ApiDeps, bank: QuestionBankStore, hub:
       const account = deps.accounts.get(identity.accountId);
       if (!account) throw new Error('Account not found');
       const access = bank.access(id, account.id);
-      if ((counts.get(account.id) ?? 0) >= 10) throw new Error('Too many editing tabs');
+      const hasSameTab = [...ns.sockets.values()].some(
+        (s) => s.connected && s.data.setId === id && s.data.accountId === account.id && s.data.tabId === tabId,
+      );
+      if (!hasSameTab && (counts.get(account.id) ?? 0) >= 10) throw new Error('Too many editing tabs');
       socket.data.sessionId = identity.sessionId;
       socket.data.accountId = account.id;
       socket.data.username = account.username;
@@ -166,7 +252,21 @@ export function registerBankSockets(deps: ApiDeps, bank: QuestionBankStore, hub:
     const colorIndex = Number(socket.data.colorIndex);
     const access = socket.data.access as BankAccess;
 
-    if ((counts.get(accountId) ?? 0) >= 10) { socket.disconnect(true); return; }
+    // Evict any stale/duplicate socket for the exact same (setId, accountId, tabId)
+    let evictedDuplicate = false;
+    for (const existing of [...ns.sockets.values()]) {
+      if (
+        existing.id !== socket.id &&
+        existing.data.setId === id &&
+        existing.data.accountId === accountId &&
+        existing.data.tabId === tabId
+      ) {
+        evictedDuplicate = true;
+        existing.disconnect(true);
+      }
+    }
+
+    if (!evictedDuplicate && (counts.get(accountId) ?? 0) >= 10) { socket.disconnect(true); return; }
 
     let doc: Y.Doc;
     try {
@@ -215,40 +315,59 @@ export function registerBankSockets(deps: ApiDeps, bank: QuestionBankStore, hub:
     presence(id);
     socket.emit('activity:init', hub.getActivities(id));
     socket.emit('changed');
-    socket.emit('yjs:sync-step1', Y.encodeStateVector(doc));
+    socket.emit('yjs:sync-step1', { epoch: hub.getEpoch(id), sv: Y.encodeStateVector(doc) });
 
-    socket.on('yjs:sync-step1', (rawSv: unknown) => {
-      const sv = toUint8Array(rawSv);
-      if (!sv || sv.byteLength > MAX_STATE_VECTOR_BYTES) return;
+    const allowSyncStep1 = createRateLimiter(2, 1000);
+    const allowActivity = createRateLimiter(5, 1000);
+
+    const handleClientUpdate = (rawUpdate: unknown, ack?: unknown): void => {
+      const reply = typeof ack === 'function' ? (ack as (res: BankYjsUpdateAck) => void) : undefined;
+      const parsed = parseUpdatePayload(rawUpdate);
+      if (!parsed) {
+        reply?.({ ok: false, error: 'Invalid update payload', code: 'invalid' });
+        socket.emit('yjs:error', 'Invalid update payload');
+        return;
+      }
+      const res = hub.applyClientUpdate(id, accountId, parsed.update, parsed.epoch);
+      if (res.ok) {
+        deps.auth.sessions.touch(sessionId);
+        socket.to(id).emit('yjs:update', parsed.update);
+        reply?.({ ok: true, epoch: res.epoch });
+      } else {
+        reply?.(res);
+        socket.emit('yjs:error', res.error);
+      }
+    };
+
+    socket.on('yjs:sync-step1', (rawPayload: unknown) => {
+      if (!allowSyncStep1()) return;
+      const parsed = parseSyncStep1(rawPayload);
+      if (!parsed || parsed.sv.byteLength > MAX_STATE_VECTOR_BYTES) return;
       try {
         const liveDoc = hub.getOrLoad(id);
-        socket.emit('yjs:sync-step2', Y.encodeStateAsUpdate(liveDoc, sv));
+        socket.emit('yjs:sync-step2', {
+          epoch: hub.getEpoch(id),
+          update: Y.encodeStateAsUpdate(liveDoc, parsed.sv),
+        });
       } catch (error) {
         socket.emit('yjs:error', error instanceof Error ? error.message : 'Sync failed');
       }
     });
 
-    socket.on('yjs:update', (rawUpdate: unknown, ack?: unknown) => {
-      const reply = typeof ack === 'function' ? (ack as (res: { ok: boolean; error?: string }) => void) : undefined;
-      const bytes = toUint8Array(rawUpdate);
-      if (!bytes) {
-        reply?.({ ok: false, error: 'Invalid update payload' });
-        socket.emit('yjs:error', 'Invalid update payload');
-        return;
-      }
-      const res = hub.applyClientUpdate(id, accountId, bytes);
-      if (res.ok) {
-        socket.to(id).emit('yjs:update', bytes);
-        reply?.({ ok: true });
-      } else {
-        reply?.({ ok: false, error: res.error });
-        socket.emit('yjs:error', res.error);
-      }
-    });
+    socket.on('yjs:sync-step2', handleClientUpdate);
+    socket.on('yjs:update', handleClientUpdate);
+
+    let pendingPresence: BankPresence | null = null;
+    let presenceFlushTimer: NodeJS.Timeout | null = null;
+    const applyPresence = (next: BankPresence): void => {
+      socket.data.presence = next;
+      schedulePresence(id);
+    };
 
     socket.on('presence:update', (raw: unknown) => {
       const state = sanitizePresenceState(raw);
       if (!state) return;
+      deps.auth.sessions.touch(sessionId);
       const next: BankPresence = {
         ...state,
         accountId,
@@ -258,16 +377,30 @@ export function registerBankSockets(deps: ApiDeps, bank: QuestionBankStore, hub:
         colorIndex,
         lastActiveAt: Date.now(),
       };
-      socket.data.presence = next;
-      presence(id);
+      if (!presenceFlushTimer) {
+        applyPresence(next);
+        presenceFlushTimer = setTimeout(() => {
+          presenceFlushTimer = null;
+          if (pendingPresence && socket.connected) {
+            const latest = pendingPresence;
+            pendingPresence = null;
+            applyPresence(latest);
+          }
+        }, PRESENCE_COALESCE_MS);
+        presenceFlushTimer.unref();
+      } else {
+        pendingPresence = next;
+      }
     });
 
     socket.on('activity:push', (raw: unknown) => {
+      if (!allowActivity()) return;
       try {
         bank.access(id, accountId, true);
       } catch {
         return;
       }
+      deps.auth.sessions.touch(sessionId);
       const input = sanitizeActivityInput(raw);
       if (!input) return;
       const event: BankActivityEvent = {
@@ -298,12 +431,25 @@ export function registerBankSockets(deps: ApiDeps, bank: QuestionBankStore, hub:
 
     socket.once('disconnect', () => {
       clearInterval(check);
+      if (presenceFlushTimer) {
+        clearTimeout(presenceFlushTimer);
+        presenceFlushTimer = null;
+      }
+      pendingPresence = null;
       const count = (counts.get(accountId) ?? 1) - 1;
-      if (count) counts.set(accountId, count); else counts.delete(accountId);
-      presence(id, socket.id);
+      if (count > 0) counts.set(accountId, count); else counts.delete(accountId);
       const remainingInRoom = [...ns.sockets.values()].filter(
         (s) => s.id !== socket.id && s.connected && s.data.setId === id,
       ).length;
+      if (remainingInRoom > 0) {
+        presence(id, socket.id);
+      } else {
+        const roomTimer = presenceTimers.get(id);
+        if (roomTimer) {
+          clearTimeout(roomTimer);
+          presenceTimers.delete(id);
+        }
+      }
       hub.releaseIfUnused(id, remainingInRoom);
     });
   });

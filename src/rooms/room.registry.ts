@@ -122,6 +122,13 @@ export class RoomRegistry {
     return this.rooms.size - 1;
   }
 
+  /** Flush pending debounced match/round writes for every live room. */
+  flushAll(): void {
+    for (const room of this.rooms.values()) {
+      room.store.flush();
+    }
+  }
+
   /** Rooms owned by a host account. */
   ownedBy(accountId: string): Room[] {
     return this.list().filter((room) => room.meta?.ownerAccountId === accountId);

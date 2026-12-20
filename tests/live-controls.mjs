@@ -60,15 +60,18 @@ async function connectBank(token, setId) {
   sockets.push(socket);
   const synced = new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('Bank Yjs sync timed out')), 5000);
-    socket.on('yjs:sync-step1', () => {
-      socket.emit('yjs:sync-step1', Y.encodeStateVector(doc));
+    let epoch;
+    socket.on('yjs:sync-step1', (payload) => {
+      if (typeof payload?.epoch === 'number') epoch = payload.epoch;
+      socket.emit('yjs:sync-step1', { epoch, sv: Y.encodeStateVector(doc) });
     });
-    socket.once('yjs:sync-step2', (raw) => {
-      Y.applyUpdate(doc, new Uint8Array(raw), 'remote');
+    socket.once('yjs:sync-step2', (payload) => {
+      if (typeof payload?.epoch === 'number') epoch = payload.epoch;
+      Y.applyUpdate(doc, new Uint8Array(payload?.update ?? payload), 'remote');
       clearTimeout(timer);
       resolve();
     });
-    socket.on('yjs:update', (raw) => Y.applyUpdate(doc, new Uint8Array(raw), 'remote'));
+    socket.on('yjs:update', (raw) => Y.applyUpdate(doc, new Uint8Array(raw?.update ?? raw), 'remote'));
     socket.once('connect_error', (err) => { clearTimeout(timer); reject(err); });
   });
   socket.connect();

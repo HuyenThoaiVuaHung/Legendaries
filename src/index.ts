@@ -72,8 +72,12 @@ async function main(): Promise<void> {
   const io = new Server(httpServer, { cors: { origin: '*' } });
 
   const rooms = new RoomRegistry(io, config, sessions, log);
+  const shutdownHooks: (() => void)[] = [];
+  const onShutdown = (fn: () => void): void => {
+    shutdownHooks.push(fn);
+  };
 
-  app.use(createApiRouter({ io, rooms, auth, accounts, log, config }));
+  app.use(createApiRouter({ io, rooms, auth, accounts, log, config, onShutdown }));
   mountFrontend(app, config.frontendDir, config.assetsDir, config.assetsOverrideDir);
 
   registerSockets({
@@ -86,6 +90,34 @@ async function main(): Promise<void> {
     maxSocketsPerIp: config.maxSocketsPerIp,
     maxSpectatorsPerRoom: config.maxSpectatorsPerRoom,
   });
+
+  let shuttingDown = false;
+  const shutdown = (signal: string): void => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    log(`Received ${signal}, flushing state and shutting down…`);
+    for (const hook of shutdownHooks) {
+      try {
+        hook();
+      } catch (err) {
+        log(`Shutdown hook failed: ${String(err)}`, LogLevel.Warn);
+      }
+    }
+    try {
+      rooms.flushAll();
+    } catch (err) {
+      log(`Room flush failed: ${String(err)}`, LogLevel.Warn);
+    }
+    try {
+      sessions.flush();
+    } catch (err) {
+      log(`Session flush failed: ${String(err)}`, LogLevel.Warn);
+    }
+    httpServer.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 3000).unref();
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 
   const HTTP_DEFAULT_PORT = 80;
   /** Printed addresses must include the port, or browsers try :80. */

@@ -58,9 +58,26 @@ function isValidRowId(questionId: unknown, count: number): questionId is number 
   );
 }
 
+const ANSWER_RATE_LIMIT_MAX = 10;
+const ANSWER_RATE_LIMIT_WINDOW_MS = 1000;
+
+function createRateLimiter(maxEvents: number, windowMs: number): () => boolean {
+  const timestamps: number[] = [];
+  return () => {
+    const now = Date.now();
+    while (timestamps.length > 0 && now - timestamps[0] >= windowMs) {
+      timestamps.shift();
+    }
+    if (timestamps.length >= maxEvents) return false;
+    timestamps.push(now);
+    return true;
+  };
+}
+
 export function registerVcnvHandlers(ctx: HandlerContext): void {
   const { io, room, socket, store, timers, log, rules } = ctx;
   const vcnv = store.round('vcnv');
+  const allowAnswer = createRateLimiter(ANSWER_RATE_LIMIT_MAX, ANSWER_RATE_LIMIT_WINDOW_MS);
 
   safeOn(ctx, 'mark-answer-vcnv', (marks: unknown) => {
     if (!isAdmin(ctx)) return;
@@ -99,6 +116,7 @@ export function registerVcnvHandlers(ctx: HandlerContext): void {
   });
 
   safeOn(ctx, 'submit-answer-vcnv', (answer: unknown) => {
+    if (!allowAnswer()) return;
     const playerIndex = resolvePlayerIndex(ctx);
     if (playerIndex === NO_PLAYER || playerIndex < 0 || playerIndex >= PLAYER_COUNT) {
       log(`Socket ${socket.id} submitted a VCNV answer but is not a player`, LogLevel.Error);
@@ -138,6 +156,7 @@ export function registerVcnvHandlers(ctx: HandlerContext): void {
   });
 
   safeOn(ctx, 'clear-player-answer', () => {
+    if (!allowAnswer()) return;
     const playerIndex = resolvePlayerIndex(ctx);
     if (playerIndex === NO_PLAYER || playerIndex < 0 || playerIndex >= PLAYER_COUNT) {
       log(`Socket ${socket.id} tried to clear a VCNV answer but is not a player`, LogLevel.Error);

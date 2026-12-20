@@ -26,6 +26,7 @@ export interface AccountIdentity {
 }
 
 const DEFAULT_BANK_MEDIA_TICKET_TTL_MS = 30 * 60 * 1000;
+const BANK_MEDIA_TICKET_BUCKET_MS = 10 * 60 * 1000;
 
 export class AuthService {
   private readonly mediaTicketSecret = randomBytes(32);
@@ -92,8 +93,13 @@ export class AuthService {
     setId: string,
     ttlMs = DEFAULT_BANK_MEDIA_TICKET_TTL_MS,
   ): string {
+    const now = Date.now();
+    const e =
+      ttlMs >= BANK_MEDIA_TICKET_BUCKET_MS
+        ? Math.ceil((now + ttlMs) / BANK_MEDIA_TICKET_BUCKET_MS) * BANK_MEDIA_TICKET_BUCKET_MS
+        : now + ttlMs;
     const payload = Buffer.from(
-      JSON.stringify({ a: accountId, s: sessionId, b: setId, e: Date.now() + ttlMs }),
+      JSON.stringify({ a: accountId, s: sessionId, b: setId, e }),
       'utf8',
     ).toString('base64url');
     const sig = createHmac('sha256', this.mediaTicketSecret).update(payload).digest('base64url');

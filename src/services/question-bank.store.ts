@@ -16,6 +16,16 @@ const text = (v: unknown, max = 50000): string => typeof v === 'string' && v.len
 const finite = (v: unknown): number => typeof v === 'number' && Number.isFinite(v) ? v : fail(400, 'Invalid number');
 const VALID_POOL_IDS = new Set(QUESTION_POOLS.map((p) => p.id));
 
+export interface ValidationCache {
+  ownQuestionIds: Set<string>;
+  mediaRefs: Set<string>;
+  mediaGeneration: number;
+}
+
+const MAX_YJS_STATE_BYTES = 16 * 1024 * 1024;
+const PRUNE_INTERVAL_MS = 60_000;
+const SQLITE_IN_CHUNK_SIZE = 500;
+
 export interface MaterializedQuestion {
   id: string;
   pool: string;
@@ -109,6 +119,8 @@ const defaultQuestions = (): { pool: string; fields: QuestionFields }[] => [
 export class QuestionBankStore {
   readonly db: DatabaseSync;
   private readonly mediaStores: Record<BankMediaMode, BankMediaStorage>;
+  private readonly mediaGenerations = new Map<string, number>();
+  private readonly lastPrunedAt = new Map<string, number>();
   onChange: (id: string) => void = () => undefined;
   beforeRead: (id: string) => void = () => undefined;
   onDocReset: (id: string) => void = () => undefined;
@@ -165,6 +177,22 @@ export class QuestionBankStore {
       this.removeFiles(stored.map(id => ({ id, storage: this.mediaMode })));
       throw error;
     }
+  }
+
+  private mediaGeneration(setId: string): number {
+    return this.mediaGenerations.get(setId) ?? 0;
+  }
+
+  private bumpMediaGeneration(setId: string): void {
+    this.mediaGenerations.set(setId, this.mediaGeneration(setId) + 1);
+  }
+
+  createValidationCache(setId: string): ValidationCache {
+    const rows = this.db.prepare('SELECT id FROM questions WHERE set_id=?').all(setId);
+    const ownQuestionIds = new Set<string>(rows.map((r) => String(r['id'])));
+    const mediaRows = this.db.prepare('SELECT kind,name FROM media WHERE set_id=?').all(setId);
+    const mediaRefs = new Set<string>(mediaRows.map((r) => `${String(r['kind'])}\0${String(r['name'])}`));
+    return { ownQuestionIds, mediaRefs, mediaGeneration: this.mediaGeneration(setId) };
   }
 
   private ownerOf(id: string): string {
@@ -272,7 +300,10 @@ export class QuestionBankStore {
       this.quota(accountId);
     });
     this.removeFiles(oldFiles);
-    if (replaceId) this.onDocReset(id);
+    if (replaceId) {
+      this.bumpMediaGeneration(id);
+      this.onDocReset(id);
+    }
     this.onChange(id);
     return this.item(id, accountId);
   }
@@ -318,6 +349,8 @@ export class QuestionBankStore {
     const files = this.mediaIds(id);
     this.db.prepare('DELETE FROM sets WHERE id=?').run(id);
     this.removeFiles(files);
+    this.mediaGenerations.delete(id);
+    this.lastPrunedAt.delete(id);
     this.onDocReset(id);
     this.onChange(id);
   }
@@ -346,6 +379,7 @@ export class QuestionBankStore {
     id: string,
     rawSettings: SetSettings,
     rawQuestions: MaterializedQuestion[],
+    cache?: ValidationCache,
   ): { settings: SetSettings; settingsJson: string; questions: (MaterializedQuestion & { fieldsJson: string })[]; ownerId: string } {
     const ownerId = this.ownerOf(id);
     const validSettings = setSettings(rawSettings);
@@ -375,12 +409,19 @@ export class QuestionBankStore {
       validQuestions.push({ id: q.id, pool: q.pool, position: q.position, fields: validFields, fieldsJson });
     }
 
-    this.validateReferences(id, refs);
+    this.validateReferences(id, refs, cache);
 
-    const foreignQuestion = this.db.prepare('SELECT set_id FROM questions WHERE id=?');
-    for (const q of validQuestions) {
-      const existing = foreignQuestion.get(q.id);
-      if (existing && String(existing['set_id']) !== id) fail(400, 'Invalid question id');
+    const idsToCheck = cache
+      ? validQuestions.map((q) => q.id).filter((qId) => !cache.ownQuestionIds.has(qId))
+      : validQuestions.map((q) => q.id);
+    for (let i = 0; i < idsToCheck.length; i += SQLITE_IN_CHUNK_SIZE) {
+      const chunk = idsToCheck.slice(i, i + SQLITE_IN_CHUNK_SIZE);
+      const placeholders = chunk.map(() => '?').join(',');
+      const rows = this.db.prepare(`SELECT id, set_id FROM questions WHERE id IN (${placeholders})`).all(...chunk);
+      for (const row of rows) {
+        if (String(row['set_id']) !== id) fail(400, 'Invalid question id');
+        cache?.ownQuestionIds.add(String(row['id']));
+      }
     }
 
     const settingsJson = JSON.stringify(validSettings);
@@ -394,6 +435,7 @@ export class QuestionBankStore {
   }
 
   saveMaterializedDoc(id: string, yjsState: Uint8Array, settings: SetSettings, questions: MaterializedQuestion[]): void {
+    if (yjsState.byteLength > MAX_YJS_STATE_BYTES) fail(413, 'Document history exceeds size limit');
     this.transaction(() => {
       const { settingsJson, questions: validQuestions, ownerId } = this.validateMaterializedDoc(id, settings, questions);
       this.db.prepare('UPDATE sets SET settings=?,yjs_state=?,revision=revision+1,updated_at=? WHERE id=?')
@@ -428,7 +470,12 @@ export class QuestionBankStore {
 
       this.quota(ownerId);
     });
-    this.pruneUnreferencedMedia(id);
+    const now = this.clock();
+    const lastPrune = this.lastPrunedAt.get(id) ?? 0;
+    if (now - lastPrune >= PRUNE_INTERVAL_MS) {
+      this.lastPrunedAt.set(id, now);
+      this.pruneUnreferencedMedia(id);
+    }
   }
 
   pruneUnreferencedMedia(setId: string, graceMs = 60_000): number {
@@ -467,7 +514,11 @@ export class QuestionBankStore {
         removed.push({ id: mediaId, storage: row['storage'] === 'file' ? 'file' : 'sqlite' });
       }
     });
-    if (removed.length > 0) this.removeFiles(removed);
+    if (removed.length > 0) {
+      this.bumpMediaGeneration(setId);
+      this.removeFiles(removed);
+    }
+    this.lastPrunedAt.set(setId, this.clock());
     return removed.length;
   }
 
@@ -478,10 +529,22 @@ export class QuestionBankStore {
     return questionId;
   }
 
-  private validateReferences(id: string, refs: { kind: string; name: string }[]): void {
+  private validateReferences(id: string, refs: { kind: string; name: string }[], cache?: ValidationCache): void {
+    if (cache) {
+      const currentGen = this.mediaGeneration(id);
+      if (cache.mediaGeneration !== currentGen) {
+        const mediaRows = this.db.prepare('SELECT kind,name FROM media WHERE set_id=?').all(id);
+        cache.mediaRefs = new Set<string>(mediaRows.map((r) => `${String(r['kind'])}\0${String(r['name'])}`));
+        cache.mediaGeneration = currentGen;
+      }
+    }
     const check = this.db.prepare('SELECT 1 FROM media WHERE set_id=? AND kind=? AND name=?');
     for (const { kind, name } of refs) {
-      if (name && !check.get(id, kind, name)) fail(400, 'Upload the referenced media first');
+      if (!name) continue;
+      const key = `${kind}\0${name}`;
+      if (cache?.mediaRefs.has(key)) continue;
+      if (!check.get(id, kind, name)) fail(400, 'Upload the referenced media first');
+      cache?.mediaRefs.add(key);
     }
   }
 

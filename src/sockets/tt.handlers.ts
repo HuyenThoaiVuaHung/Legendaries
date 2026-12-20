@@ -47,11 +47,29 @@ function resolvePlayerIndex(ctx: HandlerContext): number {
   return ctx.session.playerIndexOf(ctx.socket.id);
 }
 
+const ANSWER_RATE_LIMIT_MAX = 10;
+const ANSWER_RATE_LIMIT_WINDOW_MS = 1000;
+
+function createRateLimiter(maxEvents: number, windowMs: number): () => boolean {
+  const timestamps: number[] = [];
+  return () => {
+    const now = Date.now();
+    while (timestamps.length > 0 && now - timestamps[0] >= windowMs) {
+      timestamps.shift();
+    }
+    if (timestamps.length >= maxEvents) return false;
+    timestamps.push(now);
+    return true;
+  };
+}
+
 export function registerTtHandlers(ctx: HandlerContext): void {
   const { io, room, socket, store, timers, log, rules } = ctx;
   const tt = store.round('tt');
+  const allowSubmit = createRateLimiter(ANSWER_RATE_LIMIT_MAX, ANSWER_RATE_LIMIT_WINDOW_MS);
 
   safeOn(ctx, 'player-submit-answer-tangtoc', (answer: unknown) => {
+    if (!allowSubmit()) return;
     const playerIndex = resolvePlayerIndex(ctx);
     if (playerIndex === NO_PLAYER || playerIndex < 0 || playerIndex >= PLAYER_COUNT) {
       log(`Socket ${socket.id} submitted a TT answer but is not a player`, LogLevel.Error);

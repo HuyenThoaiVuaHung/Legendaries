@@ -98,9 +98,10 @@ export class Room {
     return this.mediaOrigin ? `${this.mediaOrigin}${path}` : path;
   }
 
-  /** Stop every timer the room owns, silently; used when closing it. */
+  /** Stop every timer the room owns and flush pending writes; used when closing it. */
   dispose(): void {
     this.timers.dispose();
     this.vault.dispose();
+    this.store.flush();
   }
 }

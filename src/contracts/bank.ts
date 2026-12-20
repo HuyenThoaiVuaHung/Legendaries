@@ -1,4 +1,10 @@
 export type BankAccess = 'owner' | 'editor' | 'viewer';
+export type BankSharedRole = Exclude<BankAccess, 'owner'>;
+export type BankLinkAccess = { mode: 'restricted' } | { mode: 'link'; access: BankSharedRole; token?: string };
+export interface BankSharing {
+  ownerName: string;
+  link: BankLinkAccess;
+}
 export type MatchVersion = 23 | 24 | 25 | 26;
 export const MATCH_VERSIONS: readonly MatchVersion[] = [23, 24, 25, 26];
 export type CollabSection = 'general' | 'kd' | 'vcnv' | 'tt' | 'vd' | 'chp';
@@ -109,6 +115,37 @@ export interface BankActivityEvent extends BankActivityInput {
   colorIndex: number;
   ts: number;
 }
+
+export const MAX_ACTIVITIES_PER_SET = 50;
+
+export interface BankYjsSyncStep1Payload {
+  epoch: number;
+  sv: Uint8Array;
+}
+
+export interface BankYjsSyncStep2Payload {
+  epoch: number;
+  update: Uint8Array;
+}
+
+export interface BankYjsResetPayload {
+  epoch: number;
+  state: Uint8Array;
+}
+
+export interface BankYjsUpdatePayload {
+  epoch?: number;
+  update: Uint8Array;
+}
+
+export type BankYjsUpdateAck =
+  | { ok: true; epoch: number }
+  | {
+      ok: false;
+      error: string;
+      code?: 'rejected' | 'stale-epoch' | 'denied' | 'invalid';
+      reset?: BankYjsResetPayload | null;
+    };
 
 export const QUESTION_POOLS = [
   { id: 'kd-multi', label: 'Khởi động · Chung' },

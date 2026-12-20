@@ -35,6 +35,7 @@ export interface ApiDeps {
   accounts: AccountStore;
   log: LogFn;
   config: ServerConfig;
+  onShutdown?: (fn: () => void) => void;
 }
 
 export function createApiRouter(deps: ApiDeps): Router {

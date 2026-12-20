@@ -20,13 +20,31 @@ const string = (v: unknown): string => {
   return v;
 };
 
+const MAX_EXPORT_MEDIA_BYTES = 256 * 1024 * 1024;
+
 export function createBankRoutes(deps: ApiDeps, bank: QuestionBankStore): Router {
   const hub = new BankDocHub(bank);
+  deps.onShutdown?.(() => {
+    hub.flushAll();
+    bank.close();
+  });
   registerBankSockets(deps, bank, hub);
   const router = Router();
   const handle = (work: (req: Request, res: Response) => void) => (req: Request, res: Response): void => {
     try { work(req, res); } catch (error) { bankError(res, error); }
   };
+  const mutationLimiter = rateLimit({
+    windowMs: 60_000,
+    limit: 120,
+    keyGenerator: (req) => accountOf(req).accountId,
+    message: { error: 'Too many bank modifications' },
+  });
+  const exportLimiter = rateLimit({
+    windowMs: 60_000,
+    limit: 20,
+    keyGenerator: (req) => accountOf(req).accountId,
+    message: { error: 'Too many exports' },
+  });
 
   // Registered before requireAccount so media elements (<img/audio/video>) can stream
   // with HTTP 206 Range requests using either a Bearer header or a short-lived signed ?ticket=.
@@ -69,9 +87,12 @@ export function createBankRoutes(deps: ApiDeps, bank: QuestionBankStore): Router
     res.json({ items: bank.list(accountId), usedBytes: bank.usage(accountId), maxBytes: bank.maxBytes, maxItems: bank.maxItems });
   }));
 
-  router.post('/api/bank', handle((req, res) => {
+  router.post('/api/bank', mutationLimiter, handle((req, res) => {
     const { accountId } = accountOf(req);
     const replaceId = typeof req.body?.replaceId === 'string' && req.body.replaceId.trim() ? req.body.replaceId.trim() : undefined;
+    if (replaceId && req.body?.editorData === undefined) {
+      throw new BankError(400, 'Expected structured editor data');
+    }
     const item = req.body?.editorData === undefined
       ? bank.create(accountId, req.body?.name)
       : bank.importData(accountId, req.body.editorData, [], replaceId);
@@ -82,7 +103,7 @@ export function createBankRoutes(deps: ApiDeps, bank: QuestionBankStore): Router
     storage: multer.memoryStorage(),
     limits: { fileSize: deps.config.uploadLimitBytes, files: 1, fields: 2, fieldSize: 256, parts: 4 },
   });
-  router.post('/api/bank/import-legion', (req, res) => {
+  router.post('/api/bank/import-legion', mutationLimiter, (req, res) => {
     archiveUpload.single('file')(req, res, async (error: unknown) => {
       if (error) {
         if (error instanceof multer.MulterError && error.code === 'LIMIT_FILE_SIZE') {
@@ -117,11 +138,11 @@ export function createBankRoutes(deps: ApiDeps, bank: QuestionBankStore): Router
     });
   });
 
-  router.get('/api/bank/:id/export-legion', handle((req, res) => {
+  router.get('/api/bank/:id/export-legion', exportLimiter, handle((req, res) => {
     const id = param(req, 'id');
     const { accountId } = accountOf(req);
     const data = bank.editorData(id, accountId);
-    const files = bank.files(id, accountId);
+    const files = bank.files(id, accountId, Math.min(Math.max(bank.maxBytes, 1), MAX_EXPORT_MEDIA_BYTES));
     const zip = new AdmZip();
     zip.addFile('editorData.json', Buffer.from(JSON.stringify(data, null, 2), 'utf8'));
     for (const file of files) {
@@ -134,14 +155,14 @@ export function createBankRoutes(deps: ApiDeps, bank: QuestionBankStore): Router
   }));
 
   router.get('/api/bank/:id', handle((req, res) => res.json(snapshotWithTicket(param(req, 'id'), req))));
-  router.patch('/api/bank/:id', handle((req, res) => res.json(bank.rename(param(req, 'id'), accountOf(req).accountId, req.body?.name))));
-  router.delete('/api/bank/:id', handle((req, res) => { bank.remove(param(req, 'id'), accountOf(req).accountId); res.sendStatus(204); }));
-  router.get('/api/bank/:id/export', handle((req, res) => {
+  router.patch('/api/bank/:id', mutationLimiter, handle((req, res) => res.json(bank.rename(param(req, 'id'), accountOf(req).accountId, req.body?.name))));
+  router.delete('/api/bank/:id', mutationLimiter, handle((req, res) => { bank.remove(param(req, 'id'), accountOf(req).accountId); res.sendStatus(204); }));
+  router.get('/api/bank/:id/export', exportLimiter, handle((req, res) => {
     res.setHeader('Content-Disposition', 'attachment; filename="question-set.json"');
     res.json(bank.editorData(param(req, 'id'), accountOf(req).accountId));
   }));
 
-  router.post('/api/bank/:id/members', handle((req, res) => {
+  router.post('/api/bank/:id/members', mutationLimiter, handle((req, res) => {
     if (bank.access(param(req, 'id'), accountOf(req).accountId) !== 'owner') throw new BankError(403, 'Only the owner can share this set');
     const username = string(req.body?.username);
     const account = deps.accounts.byUsername(username);
@@ -172,7 +193,7 @@ export function createBankRoutes(deps: ApiDeps, bank: QuestionBankStore): Router
       : []);
   }));
 
-  router.put('/api/bank/:id/sharing/link', handle((req, res) => {
+  router.put('/api/bank/:id/sharing/link', mutationLimiter, handle((req, res) => {
     const id = param(req, 'id');
     const accountId = accountOf(req).accountId;
     bank.setLink(id, accountId, req.body?.mode, req.body?.access);
@@ -192,7 +213,7 @@ export function createBankRoutes(deps: ApiDeps, bank: QuestionBankStore): Router
     storage: multer.memoryStorage(),
     limits: { fileSize: deps.config.uploadLimitBytes, files: 1, fields: 2, fieldSize: 256, parts: 4 },
   });
-  router.post('/api/bank/:id/media', (req, res) => {
+  router.post('/api/bank/:id/media', mutationLimiter, (req, res) => {
     try { bank.access(param(req, 'id'), accountOf(req).accountId, true); }
     catch (error) { bankError(res, error); return; }
     upload.single('file')(req, res, (error: unknown) => {

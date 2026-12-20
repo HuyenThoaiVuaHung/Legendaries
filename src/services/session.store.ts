@@ -43,6 +43,7 @@ export class SessionStore {
   private readonly sessions = new Map<string, SessionRecord>();
   private readonly lastPersistedTouch = new Map<string, number>();
   private readonly revokeListeners = new Set<(revoked: ReadonlySet<string>) => void>();
+  private dirty = false;
 
   constructor(
     private readonly path: string,
@@ -83,6 +84,7 @@ export class SessionStore {
     const now = this.now();
     if (this.isExpired(record, now)) {
       this.sessions.delete(id);
+      this.lastPersistedTouch.delete(id);
       this.persist();
       this.notifyRevoked(new Set([id]));
       return null;
@@ -91,8 +93,36 @@ export class SessionStore {
     if (now - (this.lastPersistedTouch.get(id) ?? 0) >= TOUCH_PERSIST_INTERVAL_MS) {
       this.lastPersistedTouch.set(id, now);
       this.persist();
+    } else {
+      this.dirty = true;
     }
     return { id, record };
+  }
+
+  /** Refresh idle timer for a live session id, persisting lazily. */
+  touch(id: string): void {
+    const record = this.sessions.get(id);
+    if (!record) return;
+    const now = this.now();
+    if (this.isExpired(record, now)) {
+      this.sessions.delete(id);
+      this.lastPersistedTouch.delete(id);
+      this.persist();
+      this.notifyRevoked(new Set([id]));
+      return;
+    }
+    record.lastSeenAt = now;
+    if (now - (this.lastPersistedTouch.get(id) ?? 0) >= TOUCH_PERSIST_INTERVAL_MS) {
+      this.lastPersistedTouch.set(id, now);
+      this.persist();
+    } else {
+      this.dirty = true;
+    }
+  }
+
+  /** Persist any un-flushed lastSeenAt refreshes (called on graceful shutdown). */
+  flush(): void {
+    if (this.dirty) this.persist();
   }
 
   /** True when a session id still exists and has not expired. */
@@ -102,6 +132,7 @@ export class SessionStore {
     const now = this.now();
     if (this.isExpired(record, now)) {
       this.sessions.delete(id);
+      this.lastPersistedTouch.delete(id);
       this.persist();
       this.notifyRevoked(new Set([id]));
       return false;
@@ -111,6 +142,7 @@ export class SessionStore {
 
   revoke(id: string): boolean {
     const existed = this.sessions.delete(id);
+    this.lastPersistedTouch.delete(id);
     if (existed) {
       this.persist();
       this.notifyRevoked(new Set([id]));
@@ -124,7 +156,10 @@ export class SessionStore {
     for (const [id, record] of this.sessions) {
       if (predicate(record, id)) revoked.add(id);
     }
-    for (const id of revoked) this.sessions.delete(id);
+    for (const id of revoked) {
+      this.sessions.delete(id);
+      this.lastPersistedTouch.delete(id);
+    }
     if (revoked.size > 0) {
       this.persist();
       this.notifyRevoked(revoked);
@@ -160,6 +195,7 @@ export class SessionStore {
     const tmp = `${this.path}.tmp`;
     writeFileSync(tmp, JSON.stringify(Object.fromEntries(this.sessions)), { mode: 0o600 });
     renameSync(tmp, this.path);
+    this.dirty = false;
   }
 }
 

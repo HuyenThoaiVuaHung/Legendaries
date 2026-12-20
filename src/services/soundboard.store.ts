@@ -27,13 +27,19 @@ export function normalizeClipName(raw: unknown, fallbackFileName?: string): stri
 
 /** Reads and atomically writes a room's custom soundboard clip manifest. */
 export class SoundboardStore {
+  private cache: SoundboardClipRecord[] | null = null;
+
   constructor(private readonly path: string) {}
 
-  list(): SoundboardClipRecord[] {
+  private load(): SoundboardClipRecord[] {
+    if (this.cache !== null) return this.cache;
     try {
       const raw = JSON.parse(readFileSync(this.path, 'utf8')) as unknown;
-      if (!Array.isArray(raw)) return [];
-      return raw
+      if (!Array.isArray(raw)) {
+        this.cache = [];
+        return this.cache;
+      }
+      this.cache = raw
         .filter((item): item is SoundboardClipRecord => {
           if (typeof item !== 'object' || item === null) return false;
           const r = item as Partial<SoundboardClipRecord>;
@@ -46,13 +52,20 @@ export class SoundboardStore {
           );
         })
         .map((item) => ({ ...item }));
+      return this.cache;
     } catch {
-      return [];
+      this.cache = [];
+      return this.cache;
     }
   }
 
+  list(): SoundboardClipRecord[] {
+    return this.load().map((item) => ({ ...item }));
+  }
+
   get(id: string): SoundboardClipRecord | undefined {
-    return this.list().find((clip) => clip.id === id);
+    const clip = this.load().find((c) => c.id === id);
+    return clip ? { ...clip } : undefined;
   }
 
   add(input: { name: string; fileName: string; sizeBytes: number }): SoundboardClipRecord {
@@ -66,7 +79,8 @@ export class SoundboardStore {
     };
     clips.push(record);
     this.write(clips);
-    return record;
+    this.cache = clips;
+    return { ...record };
   }
 
   rename(id: string, name: string): SoundboardClipRecord | undefined {
@@ -75,6 +89,7 @@ export class SoundboardStore {
     if (!target) return undefined;
     target.name = name;
     this.write(clips);
+    this.cache = clips;
     return { ...target };
   }
 
@@ -84,6 +99,7 @@ export class SoundboardStore {
     if (index === -1) return undefined;
     const [removed] = clips.splice(index, 1);
     this.write(clips);
+    this.cache = clips;
     return removed;
   }
 
